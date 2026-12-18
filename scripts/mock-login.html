@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Log in - Mock</title>
+  <style>
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; font-family: system-ui, sans-serif; background: #f4f5f7; color: #1c2430; }
+    .card { width: 340px; background: #fff; border: 1px solid #e3e7ee; border-radius: 12px; padding: 28px 24px; box-shadow: 0 12px 32px rgba(16, 24, 40, 0.08); }
+    h1 { margin: 0 0 18px; font-size: 20px; font-weight: 600; }
+    form { display: flex; flex-direction: column; gap: 10px; }
+    input { height: 40px; padding: 0 12px; border: 1px solid #cfd6e0; border-radius: 8px; font-size: 14px; outline: none; }
+    input:focus { border-color: #2454d6; box-shadow: 0 0 0 3px rgba(36, 84, 214, 0.14); }
+    button { height: 40px; border: none; border-radius: 8px; background: #2454d6; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+    #error { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: #fdecec; color: #9a2b2b; font-size: 12.5px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <h1>Log in</h1>
+    <form id="step-email" novalidate>
+      <input type="email" name="email" autocomplete="email" placeholder="Email address" />
+      <button type="submit">Continue</button>
+    </form>
+    <form id="step-password" hidden novalidate>
+      <input type="password" name="password" autocomplete="current-password" placeholder="Password" />
+      <button type="submit">Continue</button>
+    </form>
+    <form id="step-otp" hidden novalidate>
+      <input type="text" name="code" inputmode="numeric" maxlength="6" autocomplete="one-time-code" aria-label="Verification code" placeholder="123456" />
+      <button type="submit">Verify</button>
+    </form>
+    <div id="error" role="alert" hidden></div>
+  </main>
+  <script>
+    (function () {
+      var EXPECTED = __EXPECTED__;
+      var currentEmail = null;
+      var errorEl = document.getElementById("error");
+      function show(id) {
+        ["step-email", "step-password", "step-otp"].forEach(function (step) {
+          document.getElementById(step).hidden = step !== id;
+        });
+      }
+      function clear() {
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+      }
+      function fail(text) {
+        errorEl.textContent = text;
+        errorEl.hidden = false;
+      }
+      document.getElementById("step-email").addEventListener("submit", function (event) {
+        event.preventDefault();
+        clear();
+        var input = document.querySelector("#step-email input[name=email]");
+        var email = String(input.value || "").trim().toLowerCase();
+        if (!Object.prototype.hasOwnProperty.call(EXPECTED.accounts, email)) {
+          fail("Incorrect email");
+          return;
+        }
+        currentEmail = email;
+        show("step-password");
+        document.querySelector("#step-password input[name=password]").focus();
+      });
+      document.getElementById("step-password").addEventListener("submit", function (event) {
+        event.preventDefault();
+        clear();
+        var entry = currentEmail ? EXPECTED.accounts[currentEmail] : null;
+        var input = document.querySelector("#step-password input[name=password]");
+        if (!entry || String(input.value || "") !== entry.password) {
+          fail("Incorrect password");
+          return;
+        }
+        show("step-otp");
+        document.querySelector("#step-otp input[name=code]").focus();
+      });
+      document.getElementById("step-otp").addEventListener("submit", function (event) {
+        event.preventDefault();
+        clear();
+        var input = document.querySelector("#step-otp input[name=code]");
+        if (!/^[0-9]{6}$/.test(String(input.value || "").trim())) {
+          fail("Invalid verification code");
+          return;
+        }
+        var target = EXPECTED.redirect + "?code=" + encodeURIComponent(EXPECTED.code) + "&state=" + encodeURIComponent(EXPECTED.state);
+        fetch("/mock-login/complete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ code: EXPECTED.code, email: currentEmail })
+        }).then(function () {
+          window.location.href = target;
+        }, function () {
+          window.location.href = target;
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

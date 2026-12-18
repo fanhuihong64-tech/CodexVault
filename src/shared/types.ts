@@ -1,0 +1,610 @@
+export type AuthMode = 'oauth' | 'api_key';
+export type AccountSource = 'local' | 'manual' | 'file' | 'login';
+export type AccountStatus = 'idle' | 'ok' | 'error' | 'reauth';
+export type TotpAlgorithm = 'sha1' | 'sha256' | 'sha512';
+
+/** Login material for password accounts. Always encrypted at rest in spaces/<spaceId>/credential.enc. */
+export interface LoginSecret {
+  email: string;
+  password: string;
+  totpSecret?: string;
+  totpDigits?: number;
+  totpPeriod?: number;
+  totpAlgorithm?: TotpAlgorithm;
+  addedAt?: string;
+}
+
+export interface QuotaWindow {
+  kind: string;
+  label: string;
+  usedPercent: number;
+  remainingPercent: number;
+  windowSeconds?: number;
+  resetsAt?: string;
+  limitReached?: boolean;
+}
+
+export interface AdditionalLimit {
+  id: string;
+  name: string;
+  windows: QuotaWindow[];
+  limitReached?: boolean;
+}
+
+export interface CreditsInfo {
+  hasCredits: boolean;
+  unlimited: boolean;
+  balance?: number;
+}
+
+export interface QuotaSnapshot {
+  planType?: string;
+  primary?: QuotaWindow;
+  secondary?: QuotaWindow;
+  codeReview?: { windows: QuotaWindow[]; limitReached?: boolean };
+  additional: AdditionalLimit[];
+  credits?: CreditsInfo;
+  limitReached: boolean;
+  fetchedAt: string;
+}
+
+export interface ResetCredit {
+  id: string;
+  title?: string;
+  description?: string;
+  status: string;
+  resetType?: string;
+  grantedAt?: string;
+  expiresAt?: string;
+}
+
+export interface ResetCreditsSnapshot {
+  availableCount: number;
+  credits: ResetCredit[];
+  fetchedAt: string;
+}
+
+export type SubscriptionState = 'active' | 'canceling' | 'past_due' | 'inactive' | 'unknown';
+
+export interface SubscriptionSnapshot {
+  state: SubscriptionState;
+  planType?: string;
+  expiresAt?: string;
+  renewsAt?: string;
+  cancelsAt?: string;
+  activeStartAt?: string;
+  billingPeriod?: string;
+  willRenew?: boolean;
+  hasActiveSubscription?: boolean;
+  isDelinquent?: boolean;
+  source: 'billing' | 'id_token' | 'none';
+  checkedAt: string;
+}
+
+export interface AccountView {
+  id: string;
+  label: string;
+  note: string;
+  source: AccountSource;
+  sourcePath?: string;
+  authMode: AuthMode;
+  createdAt: string;
+  updatedAt: string;
+  email?: string;
+  name?: string;
+  accountId?: string;
+  planType?: string;
+  tokenHint: string;
+  spaceId: string;
+  tokenExpiresAt?: string;
+  hasRefreshToken: boolean;
+  lastRefreshedAt?: string;
+  status: AccountStatus;
+  statusCode?: 'auth' | 'network' | 'unsupported' | 'unknown';
+  statusMessage?: string;
+  lastSyncedAt?: string;
+  quota?: QuotaSnapshot;
+  subscription?: SubscriptionSnapshot;
+  resetCredits?: ResetCreditsSnapshot;
+  lowQuota: boolean;
+  stale: boolean;
+  hasLoginSecret: boolean;
+  totpEnabled: boolean;
+}
+
+export interface Settings {
+  refreshIntervalMin: 0 | 1 | 5 | 15 | 30;
+  launchAtLogin: boolean;
+  closeToTray: boolean;
+  lowQuotaNotify: boolean;
+  lowQuotaThreshold: number;
+  autoSwitchOnLowQuota: boolean;
+  autoSwitchThreshold: number;
+  autoRenewTokens: boolean;
+  autoCheckSubscription: boolean;
+}
+
+export interface HistorySummary {
+  codexHome: string;
+  sessionFiles: number;
+  archivedFiles: number;
+  threadDatabasePresent: boolean;
+  configPresent: boolean;
+}
+
+export interface VaultMeta {
+  dataDir: string;
+  platform: string;
+  appVersion: string;
+  encryptionAvailable: boolean;
+  codexHome: string;
+  history?: HistorySummary;
+  codexPaths: string[];
+  loadWarning?: string;
+}
+
+export interface VaultSnapshot {
+  accounts: AccountView[];
+  settings: Settings;
+  meta: VaultMeta;
+  activeAccountId?: string;
+  runtime?: RuntimeDetection;
+  resumePoint?: ResumePoint;
+}
+
+export type SwitchStageKey =
+  | 'prepare'
+  | 'capture'
+  | 'checkpoint'
+  | 'close'
+  | 'write'
+  | 'verify'
+  | 'runtime'
+  | 'relaunch'
+  | 'resume';
+export type TargetQuotaStatus = 'ok' | 'low' | 'exhausted' | 'unknown';
+
+export interface SwitchProcessControl {
+  wasRunning: boolean;
+  closed: number;
+  closeFailed: number;
+  relaunched: boolean;
+  launchedPath?: string;
+  launchError?: string;
+}
+export type SwitchStageStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+
+export interface SwitchStage {
+  key: SwitchStageKey;
+  label: string;
+  status: SwitchStageStatus;
+  detail?: string;
+}
+
+export type SwitchCheckStatus = 'pass' | 'warn' | 'fail' | 'skip';
+
+export interface SwitchCheck {
+  id: string;
+  label: string;
+  status: SwitchCheckStatus;
+  detail: string;
+}
+
+export interface TaskCheckpoint {
+  threadId?: string;
+  title: string;
+  cwd?: string;
+  updatedAt?: string;
+  rolloutPath?: string;
+  source: 'sqlite' | 'session_file' | 'none';
+  sessionFiles: number;
+  archivedFiles: number;
+}
+
+export interface ResumePoint {
+  id: string;
+  createdAt: string;
+  status: 'pending' | 'resumed' | 'dismissed';
+  fromAccountId?: string;
+  fromAccountName?: string;
+  toAccountId: string;
+  toAccountName: string;
+  task: TaskCheckpoint;
+  prompt: string;
+}
+
+export interface RuntimeDetection {
+  checkedAt: string;
+  codexHome: string;
+  authFilePresent: boolean;
+  localAuthEmail?: string;
+  localAuthAccountId?: string;
+  activeAccountId?: string;
+  activeAccountName?: string;
+  authMatchesActive: boolean;
+  tokenUsable: boolean;
+  refreshTokenPresent: boolean;
+  activeQuotaStatus: 'ok' | 'low' | 'exhausted' | 'unknown';
+  historyState: 'ready' | 'partial' | 'missing';
+  sessionFiles: number;
+  archivedFiles: number;
+  codexProcessRunning: boolean;
+  processNames: string[];
+  issues: string[];
+}
+
+export interface AutoSwitchOutcome {
+  switched: boolean;
+  reason: 'switched' | 'disabled' | 'no-active' | 'not-low' | 'no-backup' | 'cooldown' | 'busy' | 'failed';
+  fromId?: string;
+  fromName?: string;
+  toId?: string;
+  toName?: string;
+  detail?: string;
+}
+
+export interface SwitchProgressEvent {
+  accountId: string;
+  accountName: string;
+  fromAccountId?: string;
+  fromAccountName?: string;
+  reason: 'manual' | 'auto-quota';
+  stage: SwitchStageKey;
+  status: 'running' | 'done' | 'failed' | 'skipped';
+  detail?: string;
+  stages: SwitchStage[];
+}
+
+export interface ResumeActionResult {
+  snapshot: VaultSnapshot;
+  prompt?: string;
+}
+
+export interface SwitchHistoryResult extends HistorySummary {
+  preservedCount: number;
+  historyUnchanged: boolean;
+}
+
+export interface SwitchResult {
+  snapshot: VaultSnapshot;
+  accountId: string;
+  switchedAt: string;
+  refreshError?: string;
+  backup: 'vault' | 'encrypted-file' | 'none';
+  history: SwitchHistoryResult;
+  stages: SwitchStage[];
+  checks: SwitchCheck[];
+  runtime: RuntimeDetection;
+  resumePoint?: ResumePoint;
+  reason: 'manual' | 'auto-quota';
+  targetQuota: TargetQuotaStatus;
+  processControl: SwitchProcessControl;
+  warnings: string[];
+}
+
+export interface CodexAppControlResult {
+  action: 'open' | 'close';
+  changed: boolean;
+  alreadyRunning?: boolean;
+  wasRunning?: boolean;
+  launched?: boolean;
+  closed?: number;
+  failed?: number;
+  path?: string;
+  message: string;
+  snapshot: VaultSnapshot;
+}
+
+export type NetworkMonitorState = 'online' | 'degraded' | 'offline';
+
+export interface NetworkStatus {
+  state: NetworkMonitorState;
+  latencyMs: number | null;
+  checkedAt: string;
+  target: string;
+  detail?: string;
+  consecutiveFailures: number;
+}
+
+export interface LocalCandidate {
+  id: string;
+  path: string;
+  origin: string;
+  modifiedAt?: string;
+  sizeBytes?: number;
+  authMode: AuthMode;
+  email?: string;
+  name?: string;
+  accountId?: string;
+  planType?: string;
+  tokenExpiresAt?: string;
+  status: 'new' | 'update' | 'invalid';
+  existingAccountId?: string;
+  error?: string;
+}
+
+export interface ScanPathInfo {
+  path: string;
+  origin: string;
+  exists: boolean;
+  readable?: boolean;
+  note?: string;
+}
+
+export interface ScanResult {
+  candidates: LocalCandidate[];
+  paths: ScanPathInfo[];
+  scannedAt: string;
+}
+
+export interface AddResult {
+  accountId: string;
+  snapshot: VaultSnapshot;
+  refreshError?: string;
+  action: 'created' | 'updated';
+}
+
+export type AddCredentialInput =
+  | { kind: 'auth_json'; raw: string; label?: string; note?: string }
+  | {
+      kind: 'fields';
+      label?: string;
+      note?: string;
+      accessToken: string;
+      refreshToken?: string;
+      idToken?: string;
+      accountId?: string;
+    };
+
+export type ApiResult<T> = { ok: true; data: T } | { ok: false; error: string; code?: string };
+
+export interface RefreshResult {
+  snapshot: VaultSnapshot;
+  okCount: number;
+  failedCount: number;
+  autoSwitch?: AutoSwitchOutcome;
+}
+
+export interface PickedFile {
+  fileName: string;
+  content: string;
+}
+
+export type LoginStartInput =
+  | { kind: 'add'; email: string; password: string; totpSecret?: string; label?: string; note?: string }
+  | { kind: 'relogin'; accountId: string; password?: string; totpSecret?: string };
+
+export type LoginPhase =
+  | 'launch'
+  | 'email'
+  | 'password'
+  | 'totp'
+  | 'consent'
+  | 'challenge'
+  | 'manual'
+  | 'exchange'
+  | 'saving'
+  | 'done'
+  | 'failed'
+  | 'cancelled';
+
+export type LoginStepKey = 'launch' | 'email' | 'password' | 'totp' | 'consent' | 'exchange';
+
+export interface LoginProgressEvent {
+  sessionId: string;
+  phase: LoginPhase;
+  message?: string;
+  step?: LoginStepKey;
+}
+
+export interface LoginResult {
+  snapshot: VaultSnapshot;
+  accountId: string;
+  action: 'created' | 'updated';
+  refreshError?: string;
+}
+
+export interface TotpCodeResult {
+  code: string;
+  remainingSeconds: number;
+  period: number;
+}
+
+export interface BackupExportResult {
+  fileName: string;
+  count: number;
+}
+
+export interface BackupImportResult {
+  snapshot: VaultSnapshot;
+  importedCount: number;
+  updatedCount: number;
+  addedAccounts: RestoreAccountSummary[];
+  updatedAccounts: RestoreAccountSummary[];
+}
+
+export interface CloudProgressEvent {
+  phase: string;
+  message?: string;
+}
+
+export interface CloudStatus {
+  connected: boolean;
+  username?: string;
+  folderName: string;
+  hasPassphrase: boolean;
+  uid?: string;
+  folderId?: string;
+  backupCount?: number;
+  lastBackup?: { fileName: string; at: string; size?: number };
+}
+
+export interface CloudBackupInput {
+  username?: string;
+  password?: string;
+  passphrase?: string;
+}
+
+export interface CloudRestoreInput extends CloudBackupInput {
+  fileName?: string;
+}
+
+export interface RestoreAccountSummary {
+  id: string;
+  label: string;
+  email?: string;
+  authMode: AuthMode;
+  hasLogin?: boolean;
+  hasTotp?: boolean;
+  hasRefreshToken?: boolean;
+}
+
+export interface BackupCheckItem {
+  id: string;
+  label: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+}
+
+export interface BackupCheckReport {
+  ok: boolean;
+  checkedAt?: string;
+  items: BackupCheckItem[];
+}
+
+export interface CloudAccountSummary {
+  key: string;
+  label: string;
+  email?: string;
+  accountId?: string;
+  authMode: AuthMode;
+  planType?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  lastRefreshedAt?: string;
+  hasLogin: boolean;
+  hasTotp: boolean;
+  hasRefreshToken: boolean;
+  localMatch: boolean;
+  localLabel?: string;
+}
+
+export interface CloudAccountsView {
+  fileName?: string;
+  exportedAt?: string;
+  accounts: CloudAccountSummary[];
+  total: number;
+  checkedAt: string;
+}
+
+export interface CloudDeleteInput extends CloudBackupInput {
+  key: string;
+  keepLocal: boolean;
+}
+
+export interface CloudDeleteResult {
+  fileName?: string;
+  total: number;
+  remainingAccounts: CloudAccountSummary[];
+  deletedAll: boolean;
+  removedLocal: boolean;
+  removedLocalName?: string;
+  snapshot: VaultSnapshot;
+  backupCount: number;
+}
+
+export interface DiagnosticEntry {
+  at: string;
+  scope: string;
+  message: string;
+  detail?: string;
+}
+
+export interface CodexErrorEntry {
+  at: string;
+  level: string;
+  message: string;
+  file?: string;
+  detail?: string;
+}
+
+export interface DiagnosticsSummary {
+  checkedAt: string;
+  codexLogAvailable: boolean;
+  codexErrorCount: number;
+  codexErrors: CodexErrorEntry[];
+  appErrors: DiagnosticEntry[];
+  logFile: string;
+  codexClearedAt?: string;
+}
+
+export interface CloudBackupMergeInfo {
+  merged: boolean;
+  cloudAccounts: number;
+  addedFromCloud: number;
+  updatedFromCloud: number;
+  total: number;
+}
+
+export interface CloudBackupResult {
+  fileName: string;
+  size: number;
+  folder: string;
+  at: string;
+  folderCreated: boolean;
+  backupCount: number;
+  uid?: string;
+  merge?: CloudBackupMergeInfo;
+  precheck?: BackupCheckReport;
+  postcheck?: BackupCheckReport;
+}
+
+export interface CloudRestoreResult {
+  snapshot: VaultSnapshot;
+  importedCount: number;
+  updatedCount: number;
+  fileName: string;
+  addedAccounts: RestoreAccountSummary[];
+  updatedAccounts: RestoreAccountSummary[];
+}
+
+export interface CodexVaultApi {
+  getSnapshot(): Promise<VaultSnapshot>;
+  scanLocal(): Promise<ScanResult>;
+  importLocal(candidateId: string): Promise<ApiResult<AddResult>>;
+  addCredential(input: AddCredentialInput): Promise<ApiResult<AddResult>>;
+  updateAccount(id: string, patch: { label?: string; note?: string }): Promise<ApiResult<VaultSnapshot>>;
+  removeAccount(id: string): Promise<ApiResult<VaultSnapshot>>;
+  refresh(accountId?: string): Promise<RefreshResult>;
+  switchAccount(accountId: string): Promise<ApiResult<SwitchResult>>;
+  detectRuntime(): Promise<VaultSnapshot>;
+  resumeAction(id: string, action: 'resume' | 'dismiss'): Promise<ApiResult<ResumeActionResult>>;
+  startLogin(input: LoginStartInput): Promise<ApiResult<LoginResult>>;
+  cancelLogin(): Promise<void>;
+  getTotpCode(accountId: string): Promise<ApiResult<TotpCodeResult>>;
+  exportBackup(passphrase: string): Promise<ApiResult<BackupExportResult | null>>;
+  importBackup(passphrase: string): Promise<ApiResult<BackupImportResult | null>>;
+  cloudStatus(): Promise<ApiResult<CloudStatus>>;
+  cloudBackup(input: CloudBackupInput): Promise<ApiResult<CloudBackupResult>>;
+  cloudRestore(input: CloudRestoreInput): Promise<ApiResult<CloudRestoreResult>>;
+  cloudDisconnect(): Promise<ApiResult<CloudStatus>>;
+  cloudCancel(): Promise<void>;
+  cloudAccounts(input: CloudBackupInput): Promise<ApiResult<CloudAccountsView>>;
+  cloudDeleteAccount(input: CloudDeleteInput): Promise<ApiResult<CloudDeleteResult>>;
+  diagnosticsSummary(): Promise<DiagnosticsSummary>;
+  diagnosticsClear(): Promise<DiagnosticsSummary>;
+  reportClientError(entry: { message: string; stack?: string }): Promise<void>;
+  openCodex(): Promise<ApiResult<CodexAppControlResult>>;
+  closeCodex(): Promise<ApiResult<CodexAppControlResult>>;
+  networkStatus(): Promise<NetworkStatus | null>;
+  checkNetwork(): Promise<NetworkStatus>;
+  updateSettings(patch: Partial<Settings>): Promise<ApiResult<VaultSnapshot>>;
+  pickAuthFile(): Promise<ApiResult<PickedFile | null>>;
+  openExternal(url: string): Promise<void>;
+  openDataDir(): Promise<void>;
+  onSnapshot(callback: (snapshot: VaultSnapshot) => void): () => void;
+  onSwitchProgress(callback: (event: SwitchProgressEvent) => void): () => void;
+  onLoginProgress(callback: (event: LoginProgressEvent) => void): () => void;
+  onCloudProgress(callback: (event: CloudProgressEvent) => void): () => void;
+  onNetworkStatus(callback: (status: NetworkStatus) => void): () => void;
+}

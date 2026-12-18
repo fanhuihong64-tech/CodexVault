@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="CodexVault">
+  <defs>
+    <linearGradient id="cv-bg" x1="72" y1="24" x2="452" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3C76F6"/>
+      <stop offset="0.52" stop-color="#2151DC"/>
+      <stop offset="1" stop-color="#142E88"/>
+    </linearGradient>
+    <radialGradient id="cv-glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(136 104) rotate(48) scale(370 310)">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="cv-card" x1="112" y1="140" x2="308" y2="394" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DAE7FF"/>
+    </linearGradient>
+    <linearGradient id="cv-key" x1="184" y1="184" x2="250" y2="346" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#3F86FF"/>
+      <stop offset="1" stop-color="#163BA6"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#cv-bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="120" fill="url(#cv-glow)"/>
+  <rect x="25" y="25" width="462" height="462" rx="112" fill="none" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="3"/>
+  <g transform="rotate(9 318 242)">
+    <rect x="238" y="124" width="154" height="216" rx="32" fill="#9DBBFF" fill-opacity="0.92"/>
+    <rect x="262" y="150" width="60" height="11" rx="5.5" fill="#1740B0" fill-opacity="0.42"/>
+    <circle cx="352" cy="156" r="6" fill="#1740B0" fill-opacity="0.32"/>
+  </g>
+  <rect x="110" y="146" width="194" height="240" rx="36" fill="url(#cv-card)"/>
+  <rect x="110" y="146" width="194" height="240" rx="36" fill="none" stroke="#FFFFFF" stroke-opacity="0.72" stroke-width="3"/>
+  <circle cx="207" cy="232" r="34" fill="url(#cv-key)"/>
+  <path d="M192 258 H222 L237 326 C239.4 337 232.4 345 221.5 345 H192.5 C181.6 345 174.6 337 177 326 Z" fill="url(#cv-key)"/>
+  <circle cx="207" cy="232" r="13" fill="#FFFFFF" fill-opacity="0.22"/>
+  <rect x="160" y="356" width="94" height="8" rx="4" fill="#1F4FD8" fill-opacity="0.16"/>
+</svg>

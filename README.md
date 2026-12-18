@@ -1,0 +1,349 @@
+# CodexVault · 凭证管家
+
+![CodexVault 标志](resources/logo.svg)
+
+本地优先的 Codex 多账户凭证、额度与账号切换工具。  
+**版本 1.2.0 · 开发者 Zaaaki**  
+**Windows x64 已构建｜Windows + macOS 双端架构**
+
+源码仓库：[github.com/fanhuihong64-tech/CodexVault](https://github.com/fanhuihong64-tech/CodexVault) · [MIT License](LICENSE)
+
+## 核心能力
+
+- **多账户隔离**：每个账户有独立空间编号（如 `SP-38A1`）与目录 `spaces/<spaceId>/`，凭证密文（`credential.enc`）、元数据（`space.json`）、额度缓存、别名备注互不混用。
+- **无感切换**：只原子替换 Codex 的 `auth.json`，会话、项目、SQLite 索引与 `config.toml` 原样共享，不调用登出/撤销；切换前 Codex 正在运行时先关闭根进程树，写入并校验新凭证后自动重新打开（兼容 Microsoft Store 版 ChatGPT/Codex）。
+- **切换前额度预检**：打开切换弹窗即自动刷新目标额度，并排展示当前/目标账户额度；目标已用尽或偏低时在确认弹窗、阶段结果与结果页给出警告，仍可继续切换。
+- **九阶段全流程检测**：`prepare → capture → checkpoint → close → write → verify → runtime → relaunch → resume` + 9 项切换检查 + 切换后运行状态与账户检测。
+- **账号登录（邮箱 + 密码 + 2FA）**：保存邮箱、密码与 2FA 密钥并加密在各自隔离空间；在默认隐藏的 OAuth PKCE 登录窗口中自动填入邮箱、密码与本地生成的 TOTP 验证码，回调换取令牌并同步额度；每次登录使用独立内存会话并在结束后清空全部痕迹；详情页内置验证器实时显示验证码与倒计时，可重新登录。
+- **批量登录**：添加账户 → 批量导入，每行 `邮箱----密码----2FA密钥`（最多 50 行），顺序自动登录并逐行显示等待 / 进行中 / 已添加 / 失败原因；非法行单独失败，不影响其它行。
+- **加密备份与迁移**：设置 → 备份与迁移，导出/导入带备份密码的 `.cvault` 文件，完整保留账户（令牌、登录信息、2FA 密钥、标签与备注、额度与会员缓存）与设置偏好。
+- **蓝奏云备份（首页）**：首页顶部「蓝奏云备份」卡片直接连接；登录后读取用户名与 UID，扫描或创建 `CodexVault` 文件夹并显示备份数量。登录弹窗支持在「备份到云端 / 从云端拉取」间切换：首次连接既可备份，也可直接「登录并拉取」云端已有备份恢复，不再只能备份；登录后自动连接并上传首次备份，后续「立即同步」复用会话一键同步。每次上传前合并云端最新备份并按账户去重（保留较新凭证），多设备数据合并为一份；设置页保留同一入口。
+- **备份前 / 后数据检测**：上传前检查账户数量、凭证完整性、登录信息、重复账户、刷新令牌与设置；上传后回读云端 ZIP 校验 SHA-256、可解密性与账户数量，结果随备份结果返回并在 toast 标记「前后校验通过 / 校验未通过」。
+- **云端凭证管理与恢复报告**：实时查阅云端最新备份中的凭证列表（标注本机已有 / 仅云端），支持删除云端凭证并选择是否同时从本机移除；本地导入或云端恢复后弹出报告，列出新增凭证信息（名称、邮箱、认证方式、登录信息 / 2FA 标记）与更新数量。
+- **Codex 报错详情与一键清理**：捕获主进程与渲染层异常（脱敏 `diagnostics.jsonl`、React 错误边界），扫描 Codex 桌面日志中的 error/fatal/critical 条目；总览报错徽标与设置页「查看详情」打开详情弹窗（时间、级别、文件、消息、原始日志与应用异常堆栈，可复制详情），「一键清理」清空应用异常并记录 Codex 报错基线，之后新报错继续检测。
+- **后台无感令牌续期与订阅监测**：后台维护调度器每 10 分钟检查已保存账户，在访问令牌临近过期或超过 7 天未续期时静默刷新并轮换刷新令牌（保留登录信息与额度缓存、不发通知）；同时按小时刷新订阅快照，自动识别生效中 / 已关闭续费 / 扣款异常 / 已失效与下次续费日。设置页可分别开关「后台自动续期令牌」与「自动检测订阅状态」。
+- **品牌与视觉升级**：新版渐变盾牌卡片 LOGO（同步生成安装包、托盘与界面图标）、Inter Variable / JetBrains Mono 字体特性、lucide 图标线宽与卡片/侧栏/系统条/表格/引导页布局打磨，标题栏新增「凭证管家」标识。
+- **自适应框架与异步多轮加载**：自适应引擎根据窗口尺寸、密度与减少动效偏好发布布局令牌；异步资源支持先展示缓存再后台刷新（stale-while-revalidate）；多轮渐进加载器按轮次后台预加载且失败不阻塞；备份加解密与摘要使用 libuv 线程池异步执行。
+- **Codex 应用控制与 GPT 网络监测**：总览面板一键「打开 Codex / 关闭 Codex」，并实时显示 GPT 网络状态（正常 / 部分可用 / 不可用）与延迟。
+- **重置倒计时能量圈**：总览、详情与侧栏的每个核心额度窗口显示能量圈与秒级倒计时（`HH:MM:SS`，超过 24 小时带天数），圆环弧长随剩余时间收缩。
+- **内存占用调优**：禁用硬件加速与 HTTP 磁盘缓存、隐藏到托盘时清缓存、非首屏页面与弹窗懒加载、验证器隐藏时暂停轮询；冒烟实测私有内存 273 MB（源码）/ 289–290 MB（打包 exe）。
+- **任务续接与断点蓄力**：切换前只读提取当前 Codex 任务断点，写入持久化续接点；切换后顶部出现「继续任务」，一键复制续接指令并标记已继续。
+- **额度预警切换**：总览实时给出预警与一键切换；设置中可开启自动切换，当前账户任一额度窗口不超过阈值时自动切换到额度最高的健康备用账户。
+- **手势与快捷键**：详情页左右翻页按钮、触控板双指横滑、`Alt+←/→` 切换查看的账户、`Ctrl/Cmd+1..9` 直达账户。
+- **引导式安装器**：NSIS 默认安装目录为 `D:\Program Files (x86)\CodexVault`，安装页可修改。
+
+## 九阶段无感切换与全流程检测
+
+切换由主进程 `VaultService.switchAccount` 执行，进度通过 `vault:switch-progress` 实时送到界面：
+
+| 阶段 | 动作 | 产出 |
+| --- | --- | --- |
+| 1. 检查目标凭证 `prepare` | 在保险库内刷新/校验目标账户；失效则拒绝切换；按额度判定目标状态（`ok / low / exhausted / unknown`），用尽或偏低时写入阶段提示并在结果页告警 | 最新令牌、额度与 `targetQuota` |
+| 2. 备份当前登录 `capture` | 当前 `auth.json` 属于已保存账户时存回其隔离空间；未入库则写入 `backups/auth-*.enc` | 备份类型 `vault / encrypted-file / none` |
+| 3. 记录任务断点 `checkpoint` | 只读读取 `state_5.sqlite` 最近未归档线程（标题、工作目录、更新时间）；不可用时回退到最新 `sessions/**/*.jsonl` | `TaskCheckpoint` |
+| 4. 关闭 Codex 进程 `close` | 检测运行中的 Codex（Windows `tasklist` + PowerShell CIM 解析父进程树与可执行文件路径，只对主进程根节点执行 `taskkill /PID <pid> /T /F` 并轮询确认全部退出，残留时按进程名 `/IM` 重试；macOS `ps` 检测并先 `SIGTERM` 后 `SIGKILL`）；切换前未运行则跳过；仍有进程无法关闭时立即中止切换并保留原 `auth.json` | `ProcessCloseResult`（实际关闭的根进程数、仍存活数量与主程序路径） |
+| 5. 写入登录凭证 `write` | 仅序列化并原子替换 `auth.json`（遇到短暂文件占用自动重试 3 次，每次间隔 180 ms，仍失败则回滚） | 新登录文件 |
+| 6. 校验身份与历史 `verify` | 回读账户 ID；比对切换前后 `sessions/`、`archived_sessions/` 数量与 6 个历史/配置文件签名；失败自动回滚 | `SwitchHistoryResult` |
+| 7. 检测运行状态 `runtime` | 读取真实 `auth.json`、活动账户、令牌可用性、额度状态、Codex 进程 | `RuntimeDetection` |
+| 8. 重新打开 Codex `relaunch` | 仅切换前 Codex 正在运行时执行：优先用关闭时记录的主程序（`ChatGPT.exe` / `Codex.exe`，自动纠正 `resources\codex.exe` 等辅助路径），Windows 依次尝试本地安装目录、Microsoft Store 执行别名与 `Program Files\WindowsApps\OpenAI.Codex_*\app\ChatGPT.exe`、开始菜单快捷方式、`explorer.exe shell:AppsFolder\<AppID>`（如 `OpenAI.Codex_2p2nqsd0c76g0!App`）；每次等待进程真正出现才判定成功，随后再次检测运行状态；失败不中止切换，仅记入结果告警 | `ProcessLaunchResult` |
+| 9. 生成续接点 `resume` | 有活动会话时生成并持久化 `ResumePoint`（含续接提示词）；没有则跳过 | `ResumePoint` |
+
+切换完成后弹窗展示 **9 项检测**：目标凭证有效、本机登录身份匹配、访问令牌可用、原登录凭证已备份、聊天记录与项目完整、config.toml 与设置未改动、额度检测、任务断点续接、Codex 运行状态。每项包含 `pass / warn / fail / skip` 与具体结果；结果页同时显示 `x/9 个阶段完成`、目标额度耗尽提示与进程类告警（`warnings`）。任何阶段失败都会在弹窗内标红并支持重试，写入/校验失败自动恢复原 `auth.json`。
+
+### 切换前额度预检
+
+- **自动刷新**：打开切换确认弹窗时后台自动刷新目标账户额度（期间显示「正在检查目标额度」），弹窗两侧分别展示「当前账户」与「切换为」的额度摘要，例如 `5 小时 72% · 每周 54%`。
+- **状态判定**（`quotaStatusOf`）：任一核心额度窗口 `limitReached` / 已用百分比 ≥ 100 / 剩余 ≤ 0 → `exhausted`；最低剩余百分比 ≤ 设置中的低额度阈值 → `low`；无额度数据或非 OAuth → `unknown`；其余 `ok`。
+- **弹窗警告**：`exhausted` 显示「目标账户额度已用尽（…），切换后可能无法继续使用」；`low` 显示「目标账户额度偏低（…）」；`reauth` 提示需重新登录；`unknown` 提示暂无额度数据、切换时自动检查。警告不阻断切换。
+- **后端复核**：`prepare` 阶段再次判定并给出阶段结果；结果页对 `exhausted` 再次提示「目标账户额度已用尽，请注意重置时间。」；`targetQuota` 写入 `SwitchResult`。
+
+### 运行状态与账户检测
+
+- **总览页「运行检测」条**：本机登录是否与当前账户一致、Codex 是否运行、历史会话文件数量、额度状态；存在问题时直接显示。
+- 点击「重新检测」会重新读取 `auth.json`、对账活动账户、检查令牌与额度、扫描进程，并刷新历史摘要。
+- 应用启动、扫描本机凭证、扫描刷新、手动刷新与切换后均会自动对账；外部改动 `auth.json` 后活动账户标记会自动同步。
+- 若切换前 Codex 桌面端正在运行，切换流程会先关闭 Codex 进程，写入并校验新凭证后自动重新打开；若无法关闭运行中的 Codex，切换会取消并保持原登录不变；无法自动重新打开时结果弹窗给出警告，可手动启动。若切换前 Codex 未运行，`close` 与 `relaunch` 标记为跳过，不会主动打开 Codex。
+
+## 额度预警与自动切换
+
+- **总览预警条**：当前 Codex 账户任一核心额度窗口偏低时显示「额度预警」，并给出额度最高的健康备用账户与「切换到 …」按钮。
+- **自动切换设置**（设置 → 提醒与后台 → 额度预警自动切换）：
+  - 开关默认关闭；阈值 10% / 15% / 20%，默认 15%。
+  - 仅在刷新全部账户（启动、定时、手动刷新全部）后评估；单账户刷新不触发。
+  - 备用账户条件：OAuth、状态正常、无耗尽窗口、所有核心窗口剩余均高于阈值；按“最低剩余百分比”从高到低选择。
+  - 同一低额度签名 5 分钟冷却；无可选备用账户时发出「额度预警」通知并保持当前账户；切换失败不会退出当前登录。
+  - 成功后系统通知“额度预警 · 已自动切换”，界面 toast 显示结果，快照中的当前账户、运行检测与续接点同步更新。
+
+## 任务续接与断点蓄力
+
+- `ResumePoint` 持久化在 `vault.json`：包含来源/目标账户、任务标题、工作目录、会话文件数、续接提示词与状态（`pending / resumed / dismissed`）。
+- 续接点存在时，标题栏下方常驻「已保留上次任务」横条，展示来源 → 目标账户、会话文件数与工作目录，并提供「继续任务 / 忽略」。
+- 点击「继续任务」会通过主进程将续接提示词写入系统剪贴板，并将续接点标记为 `resumed`；在 Codex 中粘贴即可从上次断点继续。不会自动向 Codex 发送消息或修改会话内容。
+- 线程标题优先读取 `state_5.sqlite` 的 `threads` 表（只读、不打开写事务）；数据库不可用或为占位文件时回退到最新 rollout 文件；两者都没有则跳过续接点。
+- 任务断点只落在 CodexVault 自己的保险库中，不复制、不改写你的聊天记录与项目。
+
+## 账号登录型账户与内置验证器
+
+- **入口**：添加账户 → 账号登录，填写邮箱、密码与 2FA 密钥（可选，支持原始 Base32 或 `otpauth://totp` 链接）；在邮箱输入框粘贴 `邮箱----密码----2FA密钥` 会自动拆分到三个字段。
+- **登录窗口**：主进程启动仅用于本次登录的 `BrowserWindow`（无应用 preload、`show:false` + `skipTaskbar` 默认隐藏、单次随机内存 session、拒绝权限请求与下载、导航仅限 OpenAI / ChatGPT 域名与本地回调），加载 `{CODEXVAULT_AUTH_BASE_URL}/oauth/authorize`；默认端点为 `https://auth.openai.com`，使用 PKCE S256 与随机 `state`。
+- **自动填入**：轮询登录页可见元素，按步骤填入邮箱、密码、本地生成的 TOTP 验证码并提交；遇到授权同意页自动点击一次。检测到人机验证、登录页错误提示或超时不会重复提交密码，只在此类需要人工处理时自动显示并聚焦登录窗口；手动推进后自动填入继续。
+- **无痕匿名登录**：每次账号密码登录创建随机命名的临时内存会话分区（`codex-login-<uuid>`，不以 `persist:` 开头，不写入磁盘、不与主窗口或其它账户共享 cookie / 缓存 / localStorage / IndexedDB / Service Worker）；使用去掉 Electron 标识的桌面 Chrome UA 并统一 `zh-CN` 语言头。登录成功、失败、取消或超时后立即关闭窗口并执行 `clearStorageData / clearCache / clearAuthCache / closeAllConnections / clearData`。蓝奏云登录与分享页校验窗口采用同样的独立会话与清理策略。
+- **回调与保存**：本地 `http://localhost:1455/auth/callback` 校验 `state` 后收到授权码，使用 `code_verifier` 调用 `/oauth/token` 换取 `access_token / refresh_token / id_token`；随后保存账户、刷新额度与会员信息。整个过程进度通过 `vault:login-progress` 同步到添加弹窗。
+- **加密存储**：令牌与登录信息（邮箱、密码、2FA 密钥与参数）一起加密写入该账户的 `spaces/<spaceId>/credential.enc`；`vault.json` 只保存 `loginEnabled` / `totpEnabled` 标志，不含任何明文。通过 auth.json 或令牌重新导入同一账户、切换账户时把本机 `auth.json` 令牌捕获回保险库，都会保留已保存的登录信息；导出备份时也会以密文中的实际登录信息为准自动修正登录/2FA 标记。
+- **内置验证器**：详情页「账号登录」卡片每秒读取该账户的当前 TOTP（默认 30 秒 / 6 位 / SHA-1，也支持 otpauth 指定的 SHA-256 / SHA-512、周期与位数），显示分组验证码与倒计时条；主窗口隐藏时暂停每秒轮询，恢复可见后继续；「重新登录」可留空沿用已保存密码与 2FA 密钥，或填写新密码 / 新密钥后重新走授权流程。
+- **不使用第三方在线验证器**：不集成 2fa.fun 或任何需要上传密钥的网站；2FA 密钥只保存在本机系统加密凭证中，验证码由本地 RFC 6238 实现生成。
+
+## 批量登录
+
+- **入口**：添加账户 → 批量导入；每行一个账户，格式为 `邮箱----密码----2FA密钥`（2FA 可省略，只写 `邮箱----密码`）。最多 50 行。
+- **执行**：逐行顺序调用同一套无感登录流程（本地 1455 回调端口一次只接受一个流程），每行实时显示当前步骤（打开登录页 / 填入账号 / 填入密码 / 2FA 验证 / 获取凭证）与结果。
+- **逐行容错**：缺少分隔符、邮箱格式错误或字段过多的行直接标记为失败并显示原因，不会阻塞其它有效行；登录失败的行同样保留错误原因。可随时「取消批量登录」中止当前窗口与剩余队列。
+- **完成**：全部处理完后显示汇总（已完成 x/y、失败 z）与逐行结果，点「完成」应用最新快照并提示新增/更新/失败数量。
+
+## 账户加密备份与无损迁移
+
+- **入口**：设置 → 备份与迁移 → 「导出账户」「导入账户」。导出时设置备份密码（至少 8 位，需二次确认），选择保存位置得到 `.cvault` 文件；导入时输入同一密码并选择该文件。
+- **内容**：备份载荷包含全部账户（令牌、邮箱/密码/2FA 密钥、标签与备注、来源、创建时间、额度 / 会员 / 重置券缓存）以及全部设置偏好。
+- **格式**：JSON 信封 `{ format: 'codexvault-backup', version: 1, kdf: { name: 'scrypt', salt, N: 16384, r: 8, p: 1, keyLen: 32 }, cipher: { name: 'aes-256-gcm', iv, tag }, data }`；密钥由备份密码经 scrypt（NFKC 归一化、随机 16 字节盐）派生，AES-256-GCM 带 AAD 校验；文件内不含任何明文令牌、密码、2FA 密钥或会话。
+- **恢复**：按 id → 账户 ID → 邮箱合并到现有账户：不存在则新建（尽量沿用备份中的空间编号），已存在则更新；随后刷新 OAuth 账户额度并应用备份中的设置，恢复账号与偏好一并生效。
+- **安全**：错误密码、被篡改的文件、非本应用格式或超限文件都会被拒绝；备份密码不会保存，请自行妥善保管，忘记密码将无法恢复该文件。
+
+## 蓝奏云备份与恢复
+
+- **首页入口**：总览页顶部「蓝奏云备份」卡片。未连接时显示「未连接」与「连接并同步」；已连接时显示「已连接 · 用户名 · UID · CodexVault · N 份备份 · 上次时间」，并提供「立即同步 / 云端恢复 / 断开」。
+- **连接与同步**：点击「连接并同步」打开云弹窗，填写蓝奏云账号、蓝奏云密码与备份密码（至少 8 位）。登录在独立的隐藏浏览器窗口内自动填入账号密码提交；出现滑块/验证码或异常时自动显示并聚焦该窗口由你完成，之后流程继续。连接成功后读取用户资料（UID 取自 `ylogin` Cookie，用户名尽力解析个人中心页 `/u/<name>`）、列出根目录寻找 `CodexVault` 文件夹（不存在则自动创建）、生成含全部账户凭证（令牌、登录信息、2FA 密钥）与设置偏好的加密 `.cvault` 备份并上传；文件夹已存在时不重复创建。弹窗关闭后首页卡片自动刷新为已连接状态。
+- **立即同步**：已连接且已保存备份密码时，点击首页「立即同步」直接复用会话上传新备份（无弹窗，期间按钮显示「同步中」），完成后首页卡片更新备份数量与上次同步时间并 toast「已同步到蓝奏云」；会话失效时回退到云弹窗重新登录。
+- **云端合并与去重**：每次上传前先列出 `CodexVault` 文件夹并读取最新一份云端备份，用当前备份密码解密后与本地账户合并为一个快照再加密上传。去重匹配按 OAuth 账户 ID → 邮箱、API Key 指纹（SHA-256 摘要）→ 账户 id；同一账户保留更新时间较新的凭证（比较 `lastRefreshedAt`、`tokenExpiresAt`、`updatedAt`、`createdAt`），并补齐较新一侧缺失的刷新令牌或登录信息（邮箱/密码/2FA 密钥）；只要登录账户一致，另一台设备仅含令牌的凭证不会覆盖本机或云端已有的登录信息（邮箱/密码/2FA 密钥），恢复云端备份时同样保留本机同账户的登录信息；保留本地账户顺序、id、已填写的标签/备注与本地设置，云端独有账户追加到末尾。上传成功后 toast 会显示「合并云端 N 个账户」或「云端共 N 个账户」。若云端最新备份读取或解密失败，则中止本次上传并提示原因，不会用未合并的本地数据覆盖云端。
+- **同步稳定性**：蓝奏云请求对网络错误与 5xx 自动重试（最多 2 次退避，单次超时 30 s；上传、创建文件夹与删除文件不盲目重试，上传超时 90 s）；云端备份下载/挑战求解失败自动重试 1 次；校验窗口在加载失败或超时时保留已获 Cookie（超时 12 s）；云端配置 `cloud/lanzou.enc` 原子写入在 Windows 文件锁（EPERM/EACCES/EBUSY）下退避重试最多 6 次，避免恢复/同步收尾阶段因短暂占用失败；备份前检测与合并、加密、上传、校验分阶段上报进度。
+- **备份前 / 后数据检测**：上传前 `verifyBackupPayload` 检查账户数量、凭证完整性（缺少访问令牌/API Key/登录信息直接失败）、登录标记与凭证一致性（旧数据残留的不一致标记仅提示，并按加密凭证中的实际登录信息自动修正，不再阻断上传）、重复账户（提示合并去重）、OAuth 刷新令牌与设置偏好；其余失败项会中止上传。上传后回读刚上传的 ZIP：确认云端列表存在该文件、`backup.cvault` 的 SHA-256 与上传内容一致、当前备份密码可解密、账户数量与合并结果一致；结果写入 `precheck / postcheck`，失败时仍保底保存会话并在 toast 显示「校验未通过」。
+- **云端凭证查看与删除**：首页云卡片与设置页新增「云端凭证」入口，实时读取最新云端备份并解密列出每个凭证（名称、邮箱、OAuth/API Key、2FA、本机已有/仅云端），可手动刷新。删除时重建不含该账户的加密备份并上传，同时清理旧的云端备份文件，避免被删凭证残留在历史档案中；确认框默认勾选「保留本机账户」，勾选「同时从本机移除该账户」才会联动删除本机凭证（并立即刷新快照）。
+- **恢复报告**：本地导入或云端恢复完成后弹出结果弹窗，列出新增凭证的名称、邮箱、认证方式、是否含登录信息 / 2FA，以及更新账户数量与文件名。
+- **登录弹窗与直接拉取**：蓝奏云弹窗顶部提供「备份到云端 / 从云端拉取」分段切换，标题、占位符、提交按钮（「登录并备份 / 登录并拉取 / 立即备份 / 从云端拉取」）与底部提示随模式变化；未连接时可从首页「登录并拉取」直接进入拉取模式，登录成功后直接读取 `CodexVault` 文件夹最新备份并恢复，不要求先上传；云端还没有备份时提示并可一键切换为备份模式。会话有效且已保存备份密码时可直接点「立即备份 / 从云端拉取」；忙碌时可取消，取消完成后关闭弹窗不再停留；登录验证窗口只在首次显示或提示变化时聚焦，不再随轮询反复抢焦点。
+- **自动建夹与保留**：首次备份调用蓝奏云接口（`task=47` 列出文件夹）检查根目录，若无 `CodexVault` 则通过 `task=2` 创建并复用其文件夹 ID；上传走 `html5up.php` multipart（`task=1, vie=2, ve=2, id=WU_FILE_0, folder_id_bb_n, name, upload_file`，与蓝奏云网页版当前上传接口一致），文件名为 `CodexVault-YYYYMMDD-HHmmss.zip`（标准 ZIP：deflate/store、UTF-8 文件名、CRC-32；内含 `backup.cvault` 与 `meta.json`）；上传后仅保留最近 5 份 `CodexVault-*.zip`，其余通过 `task=6` 删除。
+- **云端恢复**：点击「云端恢复」列出 `CodexVault` 文件夹中的备份（默认最新，也可指定文件名），通过 `task=22` 获取分享地址与分享密码；解析分享页中的 `isngis` / `kdns` 签名，携带文件 ID 调用 `apifile2.woozooo.com/ajaxfile.php?file=<id>` 获取跳转地址；在隐藏窗口中打开跳转页（`*.lanrar.com`）完成 `acw_sc__v2` JS 校验并收集 Cookie，再请求跳转地址跟随 302 到文件 CDN 下载 ZIP；读取 `backup.cvault` 解密并恢复账户与设置，toast「已从云端恢复」。分享页或跳转页需要校验时，客户端通过隐藏窗口求解后自动重试。
+- **会话**：登录成功后的 `ylogin`、`phpdisk_info` 等会话 Cookie、用户名、UID、文件夹 ID、备份数量与备份密码只保存在本机加密文件 `cloud/lanzou.enc`（DPAPI / 钥匙串）中，**不保存蓝奏云密码**；后续同步/恢复复用会话，失效时才要求重新输入密码。
+- **设置页**：设置 → 备份与迁移保留同一套本地与云端入口，云端状态行同步显示「· N 份备份」。
+- **说明**：蓝奏云没有官方开放 API，以上流程基于网页端实际接口整理；仅依赖 HTTPS 接口，不自动下载/执行任何云端文件，只读取自己上传的 ZIP 中的 `backup.cvault`。同步在连接成功、点击「立即同步」或设置页执行备份时触发，不是后台定时同步。蓝奏云网页端改版（旧 `fileup.php`、`ajaxm.php` 已不可用）后，本版已切换为 `html5up.php` 与新版分享下载链路；若后续再次改版，备份/恢复可能失败并提示。
+
+## Codex 应用控制与 GPT 网络监测
+
+- **总览系统条**：账户总览标题下新增一行系统条，左侧「Codex 应用」显示当前状态（运行中 / 未运行），右侧并排「打开 Codex」「关闭 Codex」按钮；按钮执行期间显示「打开中… / 关闭中…」。点击「打开 Codex」会实际启动 Codex 桌面应用并等待进程出现后刷新运行状态；已在运行时提示「Codex 已在运行」。点击「关闭 Codex」结束 Codex 主进程树并再次检测确认；未运行时提示「Codex 未在运行」，仍有残留进程时提示「Codex 未能完全关闭」。操作完成后快照与运行检测条同步更新。
+- **切换自动重启修复**：关闭阶段只对主进程根节点调用 `taskkill /T /F`，子进程随进程树退出后不再被误计为「未能关闭」；启动阶段先规范化首选路径（避免启动 `resources\codex.exe` 等辅助程序），再依次尝试本地安装、Store 执行别名、`WindowsApps\OpenAI.Codex_*\app\ChatGPT.exe`、开始菜单快捷方式与 AppsFolder AppID 激活，并等待真实进程出现后判定成功。
+- **GPT 网络监测**：系统条右侧「GPT 网络」实时显示状态点、状态与延迟，并显示上次检测时间与手动刷新按钮。主进程 `NetworkMonitor` 先探测 `https://chatgpt.com/cdn-cgi/trace`，失败时回退探测 `https://auth.openai.com/.well-known/openid-configuration`：主探测可达显示「正常 · N ms」；仅回退可达显示「部分可用 · N ms」；均不可达显示「不可用」（悬停提示具体原因、目标主机与检测时间）。
+- **轮询策略**：窗口可见时每 10 秒自动探测一次（通过 Electron `net.fetch`，遵循系统代理）；主窗口隐藏到托盘时暂停轮询，重新显示时立即刷新；手动点击刷新按钮可随时重新检测。冒烟/测试可通过 `CODEXVAULT_NETWORK_PRIMARY_URL` 与 `CODEXVAULT_NETWORK_FALLBACK_URL` 指向本地 mock 探针。
+
+## 诊断与报错监测
+
+- **Codex 报错扫描**：主进程读取 `%LOCALAPPDATA%\Codex\Logs` 下最新的 4 个 `*.log`（每个最多末尾 256 KB），仅提取时间戳后级别为 error / fatal / critical / crit 的条目，保留最近 60 条（含原始日志行 `detail`）并自动脱敏 JWT / Bearer / `sk-` 密钥；总览系统条显示可点击的「Codex 报错 N 条」徽标，设置页「诊断与报错」展示汇总与最近 3 条。
+- **报错详情弹窗**：总览报错徽标、设置页「查看详情」或 `Ctrl/Cmd+Shift+D` 打开 `DiagnosticsModal`，列出 Codex 报错（级别、时间、文件、消息，可展开「原始日志」）与应用异常（范围、时间、消息，可展开详细堆栈）；支持「复制详情」「重新检测」「一键清理」。诊断数据由共享 `AsyncResource` 驱动，弹窗、总览与设置页同步刷新。
+- **一键清理**：`clearDiagnostics` 截断 `logs/diagnostics.jsonl` 并把当前时间写入 `logs/codex-cleared.json` 作为 Codex 报错基线；`scanCodexLogs` 只统计时间戳晚于基线的报错，已读报错不再计数也不会进入后续汇总，新报错仍会正常显示。不删除也不修改 Codex 自身日志文件。
+- **应用异常记录**：主进程 `uncaughtException`、`unhandledRejection` 与渲染层 `window.onerror`、`unhandledrejection` 统一写入 `<数据目录>/logs/diagnostics.jsonl`（最多保留 80 条，自动脱敏）。
+- **界面错误边界**：React 根节点由 `ErrorBoundary` 包裹，渲染异常时上报诊断并显示「重新加载 / 返回」，避免白屏。
+
+## 后台无感令牌续期与订阅监测
+
+- **后台维护调度器**：`BackgroundKeeper` 每 10 分钟运行一次（启动 15 秒后首检），依次执行令牌续期与订阅探测；两次检查重叠时跳过，异常静默不打扰界面；设置页关闭任一开关后立即重启调度，两者都关闭时停止定时器；`CODEXVAULT_NO_AUTO_START=1`（冒烟/测试）时不启动。
+- **无声令牌续期**：`VaultService.renewExpiringTokens` 针对 OAuth 账户判断：访问令牌 24 小时内到期（若近 6 小时内刚续期则收紧到 10 分钟）或超过 7 天未刷新时调用 `/oauth/token` 轮换令牌；只更新密文中的令牌与身份元数据，保留登录信息、额度/订阅缓存，不请求额度接口、不触发刷新完成回调与任何通知。刷新前与普通刷新任务互斥，避免刷新令牌并发轮换；授权被撤销时标记需重新登录，网络失败保持原状态静默等待下次。
+- **订阅自动检测**：`VaultService.refreshSubscriptionStatuses` 按账号每小时 TTL 静默请求 `/backend-api/accounts/check/v4-2023-04-27`，解析 `subscription.status`、`cancel_at_period_end`、`auto_renew`、`will_renew`、`renews_at`、`cancels_at` 等字段并更新订阅快照；总览会员列、详情会员卡显示「自动续费 · N 天」「已关闭续费 · N 天」「扣款异常」「已失效」，会员卡明确续费状态与到期日；后台失败保留上次快照。
+- **设置开关**：「提醒与后台」新增「后台自动续期令牌」「自动检测订阅状态」两个开关，默认开启，随设置持久化并进入加密备份。
+
+## 自适应框架、异步多轮加载与并发架构
+
+- **自适应框架引擎**：`AdaptiveEngine` 监听窗口尺寸、DPI 与 `prefers-reduced-motion`，将 `compact / standard / wide` 布局与 `compact / regular / relaxed` 密度写入 `<html data-layout data-density>` 与 CSS 变量（`--adaptive-sidebar`、`--adaptive-content-max`、`--adaptive-gap`、`--adaptive-columns`），侧栏宽度、页面留白、表格与卡片密度随之调整，无需重新挂载组件。
+- **异步数据展示**：`AsyncResource` 实现 stale-while-revalidate——已有缓存时先展示旧数据并标记「刷新中」，后台完成后原地替换；并发加载自动去重，失效后忽略过期响应；云端凭证列表在共享资源中复用，二次打开无闪烁。
+- **多轮无感加载**：`ProgressiveLoader` 按轮次顺序执行后台任务（总览进入时第 1 轮刷新云状态、第 2 轮加载诊断摘要），单轮失败只记录错误不阻塞后续轮次，可取消；主界面始终可交互。
+- **多线程并发架构**：备份加密/解密的 scrypt 派生与 SHA-256 摘要改为异步执行（libuv 线程池 / WebCrypto），不阻塞 Electron 主线程；本地与云端备份合并、前后校验异步进行。
+
+## 重置倒计时能量圈与实时倒计时
+
+- **总览**：每个账户的核心额度窗口（5 小时 / 每周）以能量圈 + 秒级倒计时并排展示：圆环弧长 = 剩余时间 ÷ 该额度窗口总时长（取 `windowSeconds`），随时间收缩；倒计时格式为 `HH:MM:SS`，超过 24 小时显示 `N 天 HH:MM:SS`；下方为重置时间（今天 / 明天 HH:mm）。
+- **详情**：额度卡的每个窗口块与总览一致，显示能量圈、实时倒计时与重置时间，倒计时每秒刷新。
+- **侧栏**：每个账户行右侧显示其最近一个核心窗口的能量圈与倒计时。
+- **实时刷新**：`useNow(1000)` 每秒驱动重渲染；`resetCountdown(resetsAt, windowSeconds, now)` 为纯函数：重置时间未知时显示「重置时间未知」且不显示比例弧；到达重置时间显示「即将重置」且圆环归零；缺少窗口时长时仅显示底环与倒计时（`fraction` 为 `null`）。
+- **配色**：正常为蓝色 / 青色，低额度或耗尽时为警示色（`danger`）。
+
+## 内存占用调优
+
+- **主进程**：`app.disableHardwareAcceleration()` 使用软件合成，避免额外 GPU 进程开销；`disable-http-cache` 不保留 HTTP 磁盘缓存；主窗口隐藏到托盘时调用 `session.clearCache()`，并每 10 分钟对仍隐藏的窗口再清一次（`unref` 定时器，不阻止退出）。
+- **渲染层**：`Onboarding / LocalImportPage / SettingsPage / AddAccountModal / EditAccountModal / ConfirmDialog / SwitchConfirmModal / LoginModal` 使用 `React.lazy` + `Suspense` 懒加载，构建产物拆分为首屏 `index-*.js` 与多个按需加载 chunk，首屏不解析设置页与各弹窗代码。
+- **验证器**：详情页内置验证器在 `document.visibilityState === 'hidden'` 时暂停每秒 TOTP IPC 轮询，回到可见后恢复。
+- **度量口径**：冒烟脚本读取 Electron `app.getAppMetrics()`，以 `privateBytes`（缺失时回退 `workingSetSize`）求和作为私有内存，阈值 < 500 MB；源码冒烟实测 **273 MB**、打包后 exe 冒烟实测 **289–290 MB**（两次复测，均为 4 个进程），同期 `workingSetSize` 直接相加为 555 / 566–609 MB（共享页被重复计入，仅作参考）。
+
+## 交互、手势与按钮图标
+
+- **账户翻页**：详情页返回按钮旁提供上一个/下一个账户按钮。
+- **触摸板/触控板横滑**：在详情页用两指左右滑动（`wheel.deltaX` 累计 ≥ 70，500ms 防抖）切换到相邻账户。
+- **键盘手势**：`Alt+←/→` 上一/下一账户；`Ctrl/Cmd+1..9` 直接打开第 N 个账户；`Ctrl/Cmd+,` 打开设置；`Ctrl/Cmd+Shift+D` 打开报错详情；`Esc` 关闭弹窗。
+- **按钮细节**：统一 34px / 28px 两档；hover 时图标轻移 1px，主按钮出现克制投影；按下缩放 0.97/0.9；禁用 50% 透明；弹窗支持焦点循环与关闭后焦点恢复。
+- **动效**：额度条进入时 `scaleX` 生长；切换阶段 running 高亮、done 对勾弹入、failed 淡红提示；续接条下滑进入；所有动效在 `prefers-reduced-motion` 下降级。
+
+## 品牌与视觉升级（v1.2.0）
+
+- **新版 LOGO 与图标**：`resources/logo.svg` 与 `src/renderer/src/assets/logo.svg` 重绘为渐变蓝圆角底 + 斜叠账户卡片 + 渐变钥匙孔的盾牌式标记；`npm run icons` 重新生成 `build/icon.png / icon.ico / icon.icns`、`resources/tray.png` 与 `resources/icons/icon-16..1024.png`。标题栏显示 22px 品牌图标与「凭证管家」标签，引导页 / 设置页关于卡片使用大号带投影 LOGO。
+- **字体与图标细节**：Inter Variable / JetBrains Mono 启用 `cv02 / cv03 / cv04 / cv11` 与 optical sizing；全站 lucide 图标统一 1.8 线宽、不收缩；数字与倒计时保持等宽。
+- **布局与层次**：卡片圆角 14px、柔和双层阴影，浅色令牌更清晰；标题栏与侧栏使用轻渐变，账户选中态带柔和投影；总览表格表头半隔断、当前行蓝色渐变与左侧指示条；系统条、蓝奏云卡片图标置于渐变圆角底座；引导页与欢迎卡加入径向光晕与新版 LOGO 投影；弹窗圆角 16px 与更深层次阴影。
+- **交互细节**：可点击的报错徽标与详情弹窗、订阅卡续费状态、蓝奏云分段切换与取消即关、设置页诊断区「查看详情 / 一键清理 / 重新检测」三个紧凑按钮、快捷键扩展。
+
+## 文案精简
+
+- 已移除卡片、弹窗、设置页、空状态与侧栏中的说明句、脚注和副标题，只保留数据、状态标签、按钮与必要警告（凭证失效、加密不可用、Codex 正在运行、目标额度不足、刷新失败等）。
+
+## 界面预览
+
+| 引导页 | 账户总览（控制条 + 网络监测 + 能量圈） |
+| --- | --- |
+| ![引导页](docs/screenshots/01-onboarding.png) | ![账户总览](docs/screenshots/05-accounts-overview.png) |
+
+| 切换前确认（额度对比与低额度警告） | 切换检测结果（9 项检测 / 9 阶段） |
+| --- | --- |
+| ![切换确认](docs/screenshots/06-switch-account.png) | ![切换检测](docs/screenshots/07-switch-checks.png) |
+
+| 切换后：运行检测 + 额度预警 + 续接条 | 自动切换设置 |
+| --- | --- |
+| ![切换后总览](docs/screenshots/08-accounts-overview-switched.png) | ![设置](docs/screenshots/11-settings.png) |
+
+| 添加账户：账号登录 | 登录型账户详情（内置验证器 + 精简后的隔离空间） |
+| --- | --- |
+| ![账号登录](docs/screenshots/12-add-account-login.png) | ![登录型账户](docs/screenshots/14-login-account-detail.png) |
+
+| 批量导入（多行格式） | 批量登录结果（逐行状态） |
+| --- | --- |
+| ![批量导入](docs/screenshots/15-add-account-batch.png) | ![批量结果](docs/screenshots/16-batch-login-result.png) |
+
+| 本地加密导出 | 蓝奏云云端备份 |
+| --- | --- |
+| ![导出账户](docs/screenshots/18-backup-export.png) | ![云端备份](docs/screenshots/19-cloud-backup.png) |
+
+| 蓝奏云已连接（备份与迁移） | 云端恢复后的登录型账户 |
+| --- | --- |
+| ![云端连接](docs/screenshots/20-cloud-connected.png) | ![云端恢复](docs/screenshots/21-cloud-restored.png) |
+
+| 首页蓝奏云卡片与系统条（已连接 · 用户信息 · 备份数） | 账户详情（能量圈 + 实时倒计时） |
+| --- | --- |
+| ![首页蓝奏云](docs/screenshots/22-home-cloud.png) | ![低额度详情](docs/screenshots/10-account-detail-low.png) |
+
+| 云端凭证（实时查看 · 删除） | 恢复报告（新增凭证信息） |
+| --- | --- |
+| ![云端凭证](docs/screenshots/23-cloud-accounts.png) | ![恢复报告](docs/screenshots/24-restore-report.png) |
+
+| Codex 报错详情（详情 · 复制 · 一键清理） | 蓝奏云登录并拉取（首次连接直接拉取） |
+| --- | --- |
+| ![报错详情](docs/screenshots/25-diagnostics-detail.png) | ![登录并拉取](docs/screenshots/26-cloud-login-pull.png) |
+
+| 浅色详情全貌 | 运行检测与预警 |
+| --- | --- |
+| ![账户详情](docs/screenshots/03-account-detail.png) | ![切换后总览](docs/screenshots/08-accounts-overview-switched.png) |
+
+> 截图由 `npm run smoke` 在隔离临时目录中自动生成，共 26 张；账户、额度与后端均为本地 mock 夹具。
+
+## 隔离与切换的数据安全
+
+```
+%APPDATA%\CodexVault\
+├─ vault.json                 # 设置、账户索引、activeAccountId、resumePoint、每个账户的元数据与额度缓存
+├─ backups/auth-*.enc         # 未入库本机凭证的加密备份
+├─ cloud/lanzou.enc           # 蓝奏云会话 Cookie、用户信息、文件夹 ID、备份数与备份密码（DPAPI / 钥匙串 加密）
+└─ spaces/<spaceId>/
+   ├─ credential.enc          # 该账户凭证密文（DPAPI / 钥匙串）
+   └─ space.json              # 非敏感隔离元数据
+```
+
+- `vault.json` 与 `space.json` 不包含任何令牌；凭证密文独立存放在各自空间。
+- 共享会话层（`CODEX_HOME`，默认 `~/.codex`）：`sessions/`、`archived_sessions/`、`state_5.sqlite`、`thread_history_1.sqlite`、`session_index.jsonl`、`.codex-global-state*`、`config.toml` 在切换中从不写入。
+- 切换时仅原子替换 `auth.json`；运行中的 Codex 在写入前关闭、校验后重新打开。切换失败、写入校验失败或刷新失败时保留/恢复原 `auth.json`；不会调用 logout 或撤销令牌。
+- 生产 CSP `connect-src 'none'`、`contextIsolation` + `sandbox`、窄 IPC 白名单、外部链接域名白名单；不记录令牌日志。
+
+## 安装与交付物（Windows x64）
+
+| 产物 | 大小 | SHA-256 |
+| --- | --- | --- |
+| `dist/CodexVault-Setup-1.2.0-x64.exe`（引导式安装版） | 126,419,838 字节（约 120.6 MB） | `868f9110a228e925c64d0e81066687838eb120047662ece4c5129f2d74cc8c97` |
+| `dist/CodexVault-Portable-1.2.0-x64.exe`（便携版） | 113,846,093 字节（约 108.6 MB） | `4ad6dc48ecb5d79f59a80ec3f8afe689be0be4352376a9ba3a69b2cfb39d7fb3` |
+| `dist/win-unpacked/CodexVault.exe`（解包目录） | — | — |
+
+- 安装版默认安装到 `D:\Program Files (x86)\CodexVault`，向导中可改目录；按机器安装并创建桌面/开始菜单快捷方式（NSIS `oneClick:false`、`perMachine:true`、`build/installer.nsh` 的 `preInit` 设定默认目录）。
+- 便携版免安装；便携版不写入登录自启项。
+- 校验和文件：`dist/SHA256SUMS.txt`。
+- 未做商业代码签名；首次运行可能出现 SmartScreen 提示。
+
+## 验证
+
+- `npm run typecheck`：通过。
+- `npm test`：**17 个测试文件、120 条用例全部通过**。本轮新增/更新覆盖：诊断清理（`clearDiagnostics` 截断应用异常日志、写入 Codex 报错基线，旧 error/fatal 不再计数、基线后的新报错仍被统计并返回 `detail`）、`BackgroundKeeper`（两个开关分别生效、无任务时不调用、并发 tick 重叠忽略、异常静默）、后台令牌续期（临近过期时静默刷新并轮换刷新令牌、保留登录信息、不调用额度接口、不触发刷新完成回调、第二次跳过）、后台订阅探测（TTL 内跳过、状态由 active → canceling → past_due 自动更新、不拉额度）、嵌套订阅字段解析（`subscription.status` / `cancel_at_period_end` / `auto_renew` / `current_period_end` → canceling / past_due / inactive）、既有备份校验/登录保留/自适应/异步资源/九阶段切换等用例继续通过。
+- `npm run smoke`：真实 Electron + 本地 mock（OpenAI、蓝奏云与网络探针），**146 项断言全部通过**，页面/控制台错误为 0，生成 26 张截图。本轮新增覆盖：
+  - 版本与诊断：设置页显示「v1.2.0 · 开发者 Zaaaki」；总览系统条显示「Codex 报错 2 条」，点击打开报错详情弹窗（列出 `websocket closed`、`worker crashed`、文件名，自动脱敏 `sk-` 密钥），生成 `25-diagnostics-detail.png`；复制详情 toast；一键清理后弹窗显示「未发现 Codex 报错」、总览报错徽标消失、设置页显示「未发现报错 / 查看详情 / 一键清理」。
+  - 后台维护：设置页新增「后台自动续期令牌」「自动检测订阅状态」开关；源码冒烟通过 `CODEXVAULT_NO_AUTO_START=1` 保持后台调度器静默，避免干扰 mock 请求计数。
+  - 蓝奏云登录弹窗与直接拉取：断开云端后首页显示「登录并拉取」，点击后弹窗默认处于「从云端拉取」模式并显示备份/拉取两个分段；填入账号、密码与解密备份密码后，通过新的隐藏登录会话直接拉取并恢复现有云端备份（`更新 3 个账户`，生成 `26-cloud-login-pull.png`），不新增上传。
+  - 既有云端前后校验、恢复报告、云端凭证删除、合并去重、面板开关 Codex、自适应 / 异步加载、九阶段切换、能量圈倒计时等继续通过。
+  - 内存：私有内存合计 273 MB（4 个进程），断言 < 500 MB；`workingSetSize` 合计 555 MB 仅作参考。
+- 对最终打包的 `dist/win-unpacked/CodexVault.exe` 执行同一套端到端测试：**146 项断言全部通过**，页面/控制台错误为 0，私有内存 289–290 MB（4 个进程，两次复测：289 / 290 MB），`workingSetSize` 合计 566–609 MB；已核对 `app.asar` 版本 1.2.0、作者 Zaaaki，以及主进程 `clearDiagnostics / renewExpiringTokens / refreshSubscriptionStatuses / BackgroundKeeper` 与渲染层报错详情、登录并拉取、品牌标签代码。
+- ZIP 兼容性：生成的压缩包已通过 Windows 自带 `Expand-Archive` 解压并逐字节比对 `backup.cvault` 与 `meta.json`。
+- 蓝奏云无凭据探测：在隐藏 Electron 窗口中打开 `pc.woozooo.com/account.php?action=login` 会跳转至 `accounts.woozooo.com/accounts.php?action=login&ref=pc.woozooo.com` 登录页并渲染出 `#username`、`#password`、`#s3` 表单（登录按钮通过异步请求提交并跳转 `acc.php` 完成会话）。
+- 真实蓝奏云账号验证（2026-12-17）：使用隔离数据目录启动应用，在界面完成「连接并同步」→ 隐藏窗口真实登录 → 读取资料与 UID → 扫描已有 `CodexVault` 文件夹 → 上传加密 ZIP → 首页卡片显示已连接与备份数 → 「云端恢复」下载、解密并合并成功（页面/控制台错误为 0）；验证上传的测试备份随后已删除，账号凭据未写入仓库或文档；该验证在源码构建与打包后的 `dist/win-unpacked/CodexVault.exe` 上均通过。
+- 真实登录页无凭据探测：`https://auth.openai.com/oauth/authorize` 正常跳转至中文版 `/log-in`，识别到可见邮箱输入框与「继续」按钮，未出现人机验证；密码、2FA 与授权同意步骤未用真实账户验证，由本地 mock 登录页端到端覆盖。
+- 真实 Codex 进程验证（2026-12-18）：本机 Microsoft Store 版 `OpenAI.Codex`（26.1212.5555.0，主进程 `app\ChatGPT.exe`）运行中执行账号切换（隔离数据目录 + mock 账户）：关闭阶段返回 `closed: 1, failed: 0`，不再误报子进程失败；随后自动重新启动新实例（进程 ID 全部更换，结果页「Codex 运行状态」显示「Codex 已重新打开」，无进程告警）；面板「打开 Codex / 关闭 Codex」在冒烟与真实环境中均实际启动/关闭该应用。`codex-windows-sandbox-service.exe` 为系统服务辅助进程，不计入应用进程。`test` 中 macOS `ps` / `kill` / `open -a` 分支未实测。
+- 真实网络监测：Electron `net.fetch` 探测真实 `https://chatgpt.com/cdn-cgi/trace` 在当前网络下返回「正常 · 932 ms」，并在系统条显示。
+- 真实 Codex 日志扫描：`scanCodexLogs` 读取本机 `%LOCALAPPDATA%\Codex\Logs` 最新日志，识别到 8 条 error/fatal 记录（如 `app_server_connection.websocket_error ... ECONNRESET`），并自动脱敏其中的密钥；缺失日志目录返回不可用。
+- 已确认打包后的 `app.asar` 保留 `await import("node:sqlite")` 动态导入（只读任务断点不依赖外部 sqlite 包）。
+- NSIS 默认目录通过 `build/installer.nsh` 的 `preInit` 写入；未自动点击真实安装向导。
+
+## 项目结构
+
+```
+src/main/vault/
+├─ service.ts         # 刷新、隔离空间、九阶段 switchAccount、后台令牌静默续期、订阅状态探测、一键开关 Codex、运行检测、续接点、额度守卫
+├─ store.ts           # vault.json、spaces/<id>/、activeAccountId、resumePoint、设置
+├─ codex-home.ts      # 共享 CODEX_HOME、历史签名、auth.json 序列化与原子写入
+├─ thread-inspector.ts# state_5.sqlite 只读任务断点 + sessions 回退 + 续接提示词
+├─ process-detect.ts  # Codex 进程检测、根进程关闭与准确失败统计、Store 版启动回退（exe/别名/AppsFolder）
+├─ network-monitor.ts # GPT 网络实时探测（ChatGPT 主探测 + OpenAI 回退探测、10 秒轮询、隐藏暂停）
+├─ login-controller.ts# 账号登录：本地 1455 回调、PKCE、隐藏窗口自动填入、匿名临时会话与清理
+├─ lanzou-controller.ts# 蓝奏云连接：隐藏登录窗口、分享页 JS 挑战、独立会话与清理
+├─ lanzou-client.ts   # 蓝奏云网盘接口：资料、文件夹、上传、列表、删除、分享与下载解析
+├─ cloud-service.ts   # 云端备份/恢复编排：上传前合并去重、前后数据检测、云端凭证列表/删除、恢复报告；登录后直接拉取复用同一恢复链路
+├─ background-keeper.ts# 后台维护调度：每 10 分钟静默续期令牌 + 按小时探测订阅状态，开关热更新
+├─ backup.ts          # .cvault 异步加解密（scrypt 线程池 + AES-256-GCM）、载荷清洗、合并去重与数据检测
+├─ diagnostics.ts     # 应用异常 JSONL 日志（脱敏）、Codex 桌面日志扫描、报错基线与一键清理
+├─ zip.ts             # ZIP 读写（deflate/store、CRC-32、防目录穿越）
+├─ totp.ts            # 本地 RFC 6238 TOTP 生成与 otpauth:// 解析
+├─ scanner.ts / paths.ts / credential.ts / jwt.ts / quota.ts / openai-client.ts
+└─ electron-crypto.ts # safeStorage（DPAPI / Keychain）
+src/main/index.ts      # 窗口、托盘、内存调优、网络监测、BackgroundKeeper 与刷新定时器生命周期
+src/renderer/src/
+├─ App.tsx            # 页面、切换流水线状态、首页云状态、Codex 开关与网络状态订阅、懒加载与 Suspense、续接条、手势与快捷键
+├─ components/        # Sidebar（版本署名）、OverviewPage、AccountDetail、QuotaCard、ResetRing、SwitchConfirmModal、CloudModal（备份/拉取切换）、CloudAccountsModal、RestoreReportModal、DiagnosticsModal、ErrorBoundary 等
+├─ hooks/useNow.ts    # 秒级时钟（详情 / 总览 / 侧栏倒计时）
+├─ hooks/useLoginFlow.ts / useBatchLogin.ts # 单账户登录、批量登录队列与进度
+├─ lib/adaptive-engine.ts # 自适应框架引擎（布局/密度/减少动效令牌）
+├─ lib/async-data.ts  # AsyncResource（过期数据先展示）+ ProgressiveLoader（多轮渐进加载）
+├─ lib/diagnostics-resource.ts # 诊断共享缓存（总览 / 设置 / 详情弹窗 / 一键清理同步）
+├─ lib/format.ts      # 时间、额度与倒计时纯函数（countdownText / resetCountdown）
+├─ lib/login-lines.ts # 批量账号行解析
+└─ styles.css         # 浅色视觉系统、能量圈、切换进度、云卡片、动效
+```
+
+## 已知限制
+
+- 未使用真实 ChatGPT 账户进行公网联调；账号登录流程使用本地 mock 登录页完成端到端验证。真实 `auth.openai.com` 登录页的字段结构、人机验证与授权同意页可能随 OpenAI 更新：登录窗口会检测并在需要时提示手动完成，回调捕获与令牌交换仍会自动继续。
+- 未集成 2fa.fun 等第三方在线验证器；2FA 密钥只保存在本机加密凭证中，验证码由本地 TOTP 实现生成。
+- 本地登录回调固定使用 `http://localhost:1455/auth/callback`；端口被占用时会拒绝登录并提示关闭正在进行的 Codex 登录。
+- 蓝奏云没有官方开放 API，云端备份/恢复依赖网页端接口（`pc.woozooo.com/doupload.php`、`html5up.php`、`apifile2.woozooo.com/ajaxfile.php` 等）；登录风控（滑块/验证码）会显示登录窗口由你手动完成，接口或分享页改版可能导致备份/恢复失败（失败会提示且不影响本地账户数据，仍可用本地导出备份恢复）。2026-12-17 已用真实账号验证登录、上传与云端恢复；若蓝奏云后续再次改版，接口仍可能失效。
+- 蓝奏云登录会话 Cookie、用户名、UID、文件夹 ID、备份数量与备份密码保存在本机加密文件 `cloud/lanzou.enc`，蓝奏云密码不保存；忘记备份密码将无法解密本地或云端备份。云端每次备份后保留最近 5 份 `CodexVault-*.zip`，更早的会被自动删除。
+- 云端同步在连接成功、点击首页「立即同步」或设置页执行备份时触发，不是后台定时同步。
+- 批量登录最多 50 行且顺序执行（本地回调端口一次只能处理一个登录流程），每行耗时约数秒；中途关闭弹窗会取消当前登录并停止剩余队列。
+- 进程自动关闭与重新打开仅针对切换前已在运行的 Codex（Windows 匹配 `ChatGPT.exe` / `Codex.exe`，macOS 匹配 Codex 应用）；已在真实 Microsoft Store 版 Codex 上验证关闭与重启，macOS 仍未实测；若 Codex 以管理员权限运行而非提权启动的 CodexVault 可能无法关闭它（会提示未能完全关闭）；未找到程序或启动失败时结果弹窗仅给出警告、不中止切换。
+- GPT 网络监测通过主进程探测 ChatGPT 与 OpenAI 登录端点判断当前可达性（遵循系统代理），每 10 秒轮询且窗口隐藏时暂停；显示结果不等同于 Codex 账户额度或登录态有效。
+- 云端合并以账户凭证时间戳（`lastRefreshedAt` / `tokenExpiresAt` / `updatedAt` / `createdAt`）判断新旧，若多设备系统时间严重失真可能选到较旧凭证；读取或解密云端最新备份失败时会中止上传而不覆盖云端。本轮合并去重、前后校验、云端凭证查看/删除与恢复报告均由单元测试与本地 mock 端到端覆盖，未用真实蓝奏云账号复测这些新流程（上一轮真实账号验证了登录、上传与下载恢复）。登录标记修复（旧标记自动修正、切换与恢复保留登录信息）通过单元测试与 mock 覆盖，尚未在第二台真实设备上复测。
+- 云端凭证删除会重建云端快照并清理旧的云端备份文件（仅保留新档案），避免被删凭证残留在历史备份中；删除全部凭证时清空云端备份文件；本机账户仅在勾选「同时从本机移除该账户」时才会删除。
+- 备份后校验会再次从云端下载刚上传的 ZIP 做 SHA-256 与解密核对，因此一次备份包含一次额外下载；校验失败时上传文件仍保留并在 toast 标记「校验未通过」，可重试同步覆盖。
+- Codex 报错监测仅扫描最近 4 个桌面日志文件的末尾 256 KB 并统计 error/fatal/critical 级别条目，列表最多展示最近 60 条（计数为全部匹配数），不读取正文中的普通警告；应用异常日志最多保留 80 条且写入前做正则脱敏；诊断信息可能滞后于实时输出。
+- 一键清理只截断 CodexVault 的应用异常日志并写入 Codex 报错时间基线（`logs/codex-cleared.json`），不删除、不改写 Codex 自己的日志文件；清理后仅显示时间戳晚于基线的新报错，系统或日志时钟回拨可能导致旧报错重新出现。
+- 后台自动续期与订阅检测每 10 分钟运行一次（启动 15 秒后首检），令牌在 24 小时内到期或超过 7 天未续期时静默刷新；网络失败不提示且保留原状态，授权被撤销会标记需重新登录。订阅探测依赖 `/backend-api/accounts/check` 返回的账单字段，字段缺失时状态可能保持「待确认」，且后台探测失败不会覆盖上次快照；`CODEXVAULT_NO_AUTO_START=1` 时禁用后台调度器。
+- 蓝奏云「登录并拉取」默认恢复最新一份云端备份，暂未提供多份云端备份的选择列表；该流程与登录弹窗新样式由单元测试与本地 mock 端到端覆盖，未在真实蓝奏云账号上复测本次新的直拉入口（上一轮真实账号验证了登录、上传与下载恢复）。
+- 自适应布局与异步加载架构目前用于总览系统条、云端凭证列表（跨打开缓存）、诊断共享缓存与详情弹窗；多轮加载失败只记录在内存状态，不提供历史加载报告。
+- 未在 macOS 上实际构建或公证；进程检测/关闭/重启、钥匙串读取与窗口样式已按双端编写。
+- 切换只更新 `auth.json`；运行中的 Codex 会被关闭并在切换后自动重新打开，历史会话与项目不变。
+- 「继续任务」通过复制续接提示词并标记续接点实现，不会代你向 Codex 发送消息。
+- 自动切换需要至少一个满足阈值条件的健康备用 OAuth 账户；同一低额度签名 5 分钟内不重复触发。
+- 便携版自解压外壳未单独做自动化启动验证；其内部 `win-unpacked` 应用已验证。
+- 本次截图与任务断点测试使用占位 `state_5.sqlite`，真实 sqlite 分支由单元测试覆盖。
