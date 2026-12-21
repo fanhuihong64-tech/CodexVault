@@ -3,7 +3,7 @@
 ![CodexVault 标志](resources/logo.svg)
 
 本地优先的 Codex 多账户凭证、额度与账号切换工具。  
-**版本 1.4.0 · 开发者 Zaaaki**  
+**版本 1.5.0 · 开发者 Zaaaki**  
 **Windows x64 已构建｜Windows + macOS 双端架构**
 
 源码仓库：[github.com/fanhuihong64-tech/CodexVault](https://github.com/fanhuihong64-tech/CodexVault) · [MIT License](LICENSE)
@@ -24,12 +24,13 @@
 - **后台无感令牌续期与订阅监测**：后台维护调度器每 10 分钟检查已保存账户，在访问令牌临近过期或超过 7 天未续期时静默刷新并轮换刷新令牌（保留登录信息与额度缓存、不发通知）；同时按小时刷新订阅快照，自动识别生效中 / 已关闭续费 / 扣款异常 / 已失效与下次续费日。设置页可分别开关「后台自动续期令牌」与「自动检测订阅状态」。
 - **Codex 网络稳定（系统代理注入与自动修复）**：Codex 的远程 durable WebSocket（`wss://codex-cloud-backend.chatgpt.com`）只有在 `NODE_USE_ENV_PROXY=1` 且设置 `HTTPS_PROXY` 时才会走代理，否则会绕过 VPN 的系统代理直连并反复「正在重新连接」。CodexVault 在打开或重新打开 Codex 时自动读取系统代理（`HTTPS_PROXY` 环境变量或 Windows 系统代理 / macOS `scutil`），向 Codex 子进程注入 `HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY=1` 并保留 `NO_PROXY` 回环地址；即使代理（如 FlClash）尚未启动也会先注入，待代理启动后 Codex 的下一次重试即可恢复。总览显示「Codex 反复重连 N 次」与详情弹窗横幅，可一键「应用代理并重启 Codex」；独立守护按归因自调整（见下一条）：健康时每 60 秒探测一次，异常时每 20 秒探测一次。
 - **首页网络健康与 Codex 网络自调整（v1.4.0）**：首页新增「网络健康」卡片，三盏灯分别显示系统代理、Codex 通道（durable 连接与重连次数）和上游（经代理到 Codex 后端）；结论区给出一句话归因（代理未启动 / 代理可达但连不上后端 / DNS 异常 / 代理正常但 Codex 仍在重连 / 上游波动 / 直连可用 / 网络正常）与建议；下方展示最近 60 分钟波动趋势（每分钟一格，含成功率与重连相关次数），并提供「应用代理并重启 Codex」「清理网络残留」「重新打开代理」「复制诊断」四个动作。守护按归因自调整：代理端口不可达或连续两次代理上游失败时自动重启代理核心（设置项「代理异常时自动重新打开代理」，默认开启，10 分钟冷却、每小时最多 3 次）；DNS 异常时刷新缓存；代理链路正常但 Codex 仍在重连时带代理环境重启一次，重启后仍重连则判定为上游波动并停止反复重启。「清理网络残留」= 刷新 DNS 缓存 + 重置本应用网络探测状态 + 重新打开代理核心 + 重新检测（不含系统级 Winsock / TCP-IP 重置），首次点击会先要求二次确认（代理会短暂断开）。可选「为所有 Codex 启动方式写入用户级代理环境变量」（默认开启，仅 Windows）：写入 `HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY=1` 并合并 `NO_PROXY`，让从开始菜单或系统自启动的 Codex 也带代理；系统代理关闭或开关关闭时自动移除。探测历史脱敏写入 `logs/network-history.jsonl`，代理进程信息记录在 `logs/network-proxy.json`。
+- **融合式状态中枢与统一设计系统（v1.5.0）**：首页原有的系统条、蓝奏云卡片、网络健康卡片、运行检测条与各类提醒合并为一个「状态中枢」：五块摘要（Codex、网络、额度、云同步、待处理）＋「待处理」列表（Codex 反复重连、Codex 报错、网络归因异常、需重新登录、额度预警，每条直接给动作）＋按需展开的「网络详情」面板，账户表格回到首屏。设计系统统一到令牌（颜色、间距、圆角、阴影、字号、状态色），新增组件只使用令牌；支持浅色 / 深色 / 跟随系统三种外观（设置 → 外观，切换即时生效并缓存，重启无闪烁）。
 - **失效账户智能识别**：`needsRelogin` 统一判定 `reauth` 与 `error + auth`（不把网络错误误判为失效）；侧栏、总览、详情、切换确认与状态标签统一显示「需重新登录」，总览提示「需重新登录 N 个账户」并可一键前往处理，详情页对含登录信息的账户直接提供「重新登录」。自动切换始终跳过需重新登录的账户；当当前账户失效且存在健康备用 OAuth 账户时自动切换到额度最高的健康备用。
 - **品牌与视觉升级**：新版渐变盾牌卡片 LOGO（同步生成安装包、托盘与界面图标）、Inter Variable / JetBrains Mono 字体特性、lucide 图标线宽与卡片/侧栏/系统条/表格/引导页布局打磨，标题栏新增「凭证管家」标识。
 - **自适应框架与异步多轮加载**：自适应引擎根据窗口尺寸、密度与减少动效偏好发布布局令牌；异步资源支持先展示缓存再后台刷新（stale-while-revalidate）；多轮渐进加载器按轮次后台预加载且失败不阻塞；备份加解密与摘要使用 libuv 线程池异步执行。
 - **Codex 应用控制与 GPT 网络监测**：总览面板一键「打开 Codex / 关闭 Codex」，并实时显示 GPT 网络状态（正常 / 部分可用 / 不可用）与延迟。
 - **重置倒计时能量圈**：总览、详情与侧栏的每个核心额度窗口显示能量圈与秒级倒计时（`HH:MM:SS`，超过 24 小时带天数），圆环弧长随剩余时间收缩。
-- **内存占用调优**：禁用硬件加速与 HTTP 磁盘缓存、隐藏到托盘时清缓存、非首屏页面与弹窗懒加载、验证器隐藏时暂停轮询；冒烟实测私有内存 280 MB（源码）/ 293–296 MB（打包 exe）。
+- **内存占用调优**：禁用硬件加速与 HTTP 磁盘缓存、隐藏到托盘时清缓存、非首屏页面与弹窗懒加载、验证器隐藏时暂停轮询；冒烟实测私有内存 283 MB（源码）/ 285–293 MB（打包 exe）。
 - **任务续接与断点蓄力**：切换前只读提取当前 Codex 任务断点，写入持久化续接点；切换后顶部出现「继续任务」，一键复制续接指令并标记已继续。
 - **额度预警与失效自动切换**：总览实时给出预警与一键切换；设置中可开启自动切换，当前账户任一额度窗口不超过阈值、或当前账户需要重新登录时，自动切换到额度最高的健康备用账户（`reauth` / 凭证失效账户会被剔除）。
 - **手势与快捷键**：详情页左右翻页按钮、触控板双指横滑、`Alt+←/→` 切换查看的账户、`Ctrl/Cmd+1..9` 直达账户。
@@ -171,7 +172,7 @@
 - **主进程**：`app.disableHardwareAcceleration()` 使用软件合成，避免额外 GPU 进程开销；`disable-http-cache` 不保留 HTTP 磁盘缓存；主窗口隐藏到托盘时调用 `session.clearCache()`，并每 10 分钟对仍隐藏的窗口再清一次（`unref` 定时器，不阻止退出）。
 - **渲染层**：`Onboarding / LocalImportPage / SettingsPage / AddAccountModal / EditAccountModal / ConfirmDialog / SwitchConfirmModal / LoginModal` 使用 `React.lazy` + `Suspense` 懒加载，构建产物拆分为首屏 `index-*.js` 与多个按需加载 chunk，首屏不解析设置页与各弹窗代码。
 - **验证器**：详情页内置验证器在 `document.visibilityState === 'hidden'` 时暂停每秒 TOTP IPC 轮询，回到可见后恢复。
-- **度量口径**：冒烟脚本读取 Electron `app.getAppMetrics()`，以 `privateBytes`（缺失时回退 `workingSetSize`）求和作为私有内存，阈值 < 500 MB；源码冒烟实测 **280 MB**、打包后 exe 冒烟实测 **293–296 MB**（两次复测，均为 4 个进程），同期 `workingSetSize` 直接相加为 619 / 629–633 MB（共享页被重复计入，仅作参考）。
+- **度量口径**：冒烟脚本读取 Electron `app.getAppMetrics()`，以 `privateBytes`（缺失时回退 `workingSetSize`）求和作为私有内存，阈值 < 500 MB；源码冒烟实测 **283 MB**、打包后 exe 冒烟实测 **285–293 MB**（两次复测，均为 4 个进程），同期 `workingSetSize` 直接相加为 624 / 628–634 MB（共享页被重复计入，仅作参考）。
 
 ## 交互、手势与按钮图标
 
@@ -242,7 +243,11 @@
 | --- |
 | ![网络健康](docs/screenshots/27-network-health.png) |
 
-> 截图由 `npm run smoke` 在隔离临时目录中自动生成，共 27 张；账户、额度与后端均为本地 mock 夹具。
+| 融合式状态中枢（摘要 · 待处理 · 按需网络详情） | 暗色主题（跟随系统 / 可切换） |
+| --- | --- |
+| ![状态中枢](docs/screenshots/05-accounts-overview.png) | ![暗色主题](docs/screenshots/28-overview-dark.png) |
+
+> 截图由 `npm run smoke` 在隔离临时目录中自动生成，共 28 张；账户、额度与后端均为本地 mock 夹具。
 
 ## 隔离与切换的数据安全
 
@@ -272,8 +277,8 @@
 
 | 产物 | 大小 | SHA-256 |
 | --- | --- | --- |
-| `dist/CodexVault-Setup-1.4.0-x64.exe`（引导式安装版） | 126,439,835 字节（约 120.6 MB） | `cb6027fbbe4c4f52f8743a26faeae79fe91b63d6071bce23528a89290030fc7d` |
-| `dist/CodexVault-Portable-1.4.0-x64.exe`（便携版） | 113,864,373 字节（约 108.6 MB） | `4365946f5c02f80f1bf67f87490e3b46500c04dc504bd2db03cb54a2d453f3a4` |
+| `dist/CodexVault-Setup-1.5.0-x64.exe`（引导式安装版） | 126,444,857 字节（约 120.6 MB） | `81aa3a921df953c3e77b85cbb35d2583398dc7d93a84e664ed08eea7bfa0f68c` |
+| `dist/CodexVault-Portable-1.5.0-x64.exe`（便携版） | 113,866,832 字节（约 108.6 MB） | `07f821caaf19ca1089117f3411495e1c5585cc2c2b0eb2274f67f1e3aba605f3` |
 | `dist/win-unpacked/CodexVault.exe`（解包目录） | — | — |
 
 - 安装版默认安装到 `D:\Program Files (x86)\CodexVault`，向导中可改目录；按机器安装并创建桌面/开始菜单快捷方式（NSIS `oneClick:false`、`perMachine:true`、`build/installer.nsh` 的 `preInit` 设定默认目录）。
@@ -285,15 +290,16 @@
 
 - `npm run typecheck`：通过。
 - `npm test`：**25 个测试文件、165 条用例全部通过**。本轮新增/更新覆盖：分层探测与归因（`network-probe.test.ts`：全部分类的归因、代理归属进程解析、端口提取、注入依赖的完整探测、代理覆盖开关）、网络历史（`network-history.test.ts`：追加/读取/按分钟汇总与成功率）、用户级代理环境变量（`user-proxy-env.test.ts`：注册表解析、写入与还原、不支持平台）、代理进程控制（`proxy-process.test.ts`：命令行分词、自动拉起/原命令行重启/失败分支）、一键清理（`network-cleanup.test.ts`：步骤顺序、测试模式跳过、失败与未配置代理）、自调整守护（`codex-network-guard.test.ts` 重写：健康静默、代理端口不可达自动重启、连续两次上游失败才重启与冷却、DNS 冷却、两次确认修复后判定上游波动、关闭自动修复仅提示、忽略过期/未运行/手动修复前的日志、失败与恢复事件）；既有代理注入、备份密码记忆、重连统计、失效账户、云端回写等用例继续通过。
-- `npm run smoke`：真实 Electron + 本地 mock（OpenAI、蓝奏云与网络探针），**158 项断言全部通过**，页面/控制台错误为 0，生成 27 张截图。本轮新增覆盖：
+- `npm run smoke`：真实 Electron + 本地 mock（OpenAI、蓝奏云与网络探针），**162 项断言全部通过**，页面/控制台错误为 0，生成 28 张截图。本轮新增覆盖：
   - 版本与诊断：设置页显示「v1.4.0 · 开发者 Zaaaki」；总览系统条显示「Codex 报错 2 条」与「Codex 反复重连 2 次」，点击打开报错详情弹窗（列出 `websocket closed`、`worker crashed`、文件名，自动脱敏 `sk-` 密钥），顶部展示「Codex 反复重连 2 次」横幅、最近错误 `Client network socket disconnected before secure TLS connection was established` 与「应用代理并重启 Codex」按钮，生成 `25-diagnostics-detail.png`；复制详情 toast；一键清理后弹窗显示「未发现 Codex 报错」、重连横幅与总览两枚徽标同步消失、设置页显示「未发现报错 / 查看详情 / 一键清理」。
   - 后台维护与网络自调整：设置页显示「后台自动续期令牌」「自动检测订阅状态」「代理恢复后自动修复 Codex 连接」「代理异常时自动重新打开代理」「为所有 Codex 启动方式写入用户级代理环境变量」开关；冒烟通过 `CODEXVAULT_NO_AUTO_START=1` 保持后台调度器与网络守护静默，避免干扰 mock 请求计数。
   - 首页网络健康卡片：显示三盏灯（代理 / Codex 通道 / 上游）、归因结论「直连可用」、最近 60 分钟波动趋势与四个动作按钮；「重新检测」触发新的后端探测；「清理网络残留」首次点击先出现「确认清理并重启代理」二次确认，确认后返回逐步结果（DNS 刷新在测试模式下跳过、代理控制禁用、重新检测）；「重新打开代理」在测试模式下为禁用；生成 `27-network-health.png`。冒烟通过 `CODEXVAULT_PROXY_OVERRIDE=none` 与 mock 后端地址运行，不触碰真实代理、用户环境变量与 DNS。
   - 本地免密恢复：导出后本机生成加密的 `backup-passphrase.enc`（不含明文密码）；导入时占位符变为「留空沿用已保存的备份密码」，输入错误密码被拒绝，清空后留空提交即沿用已保存密码恢复成功（`新增 1 个，更新 4 个`）。
   - 蓝奏云免密与双向同步：首次连接需填写备份密码，成功后生成加密的 `cloud/passphrase.enc`；再次打开已连接弹窗直接显示「已保存登录会话与备份密码」且密码输入框计数为 0；云端恢复弹窗同样无输入框并成功恢复；移除本机账户后「立即同步」把云端账户写回本机（toast「合并云端 1 个账户 · 同步回本机 1 个账户 · 前后校验通过」，列表恢复 5 个账户），随后云端恢复为「新增 0 个，更新 5 个」；断开蓝奏云后点击「登录并拉取」，弹窗只要求蓝奏云账号与密码并提示「已保存备份密码 · 恢复时无需再次输入备份密码」（备份密码输入框计数 0），登录后直接拉取恢复（`更新 3 个账户`，生成 `26-cloud-login-pull.png`），不新增上传。
   - 既有云端前后校验、恢复报告、云端凭证删除、合并去重、面板开关 Codex（带系统代理环境注入启动）、自适应 / 异步加载、九阶段切换、能量圈倒计时等继续通过。
-  - 内存：私有内存合计 280 MB（4 个进程），断言 < 500 MB；`workingSetSize` 合计 619 MB 仅作参考。
-- 对最终打包的 `dist/win-unpacked/CodexVault.exe`（v1.4.0）执行同一套端到端测试：**158 项断言全部通过**，页面/控制台错误为 0，私有内存 293–296 MB（4 个进程，两次复测：296 / 293 MB），`workingSetSize` 合计 629–633 MB；已核对 `app.asar` 版本 1.4.0、作者 Zaaaki，主进程包含 `CodexNetworkGuard / runNetworkProbe / classifyNetwork / restartProxyProcess / applyUserProxyEnv / runNetworkCleanup / mergeCloudAccounts / repairCodexNetwork / BackupPassphraseStore / resolveCodexLaunchConfig`，渲染层包含「网络健康 / 清理网络残留 / 重新打开代理 / 代理异常时自动重新打开代理 / 为所有 Codex 启动方式写入用户级代理环境变量」等文案，并保留 `await import("node:sqlite")` 动态导入。
+  - 融合式状态中枢与暗色主题：首页显示「状态中枢」五块摘要（Codex / 网络 / 额度 / 云同步 / 待处理）与待处理列表（Codex 反复重连 2 次、Codex 报错 2 条），「网络详情」按需展开后网络健康卡片与一键清理继续可用；设置页「外观」可切换深色并回到跟随系统，生成 `28-overview-dark.png`；云同步、打开 / 关闭 Codex、运行检测均改为中枢内操作后继续通过。
+  - 内存：私有内存合计 283 MB（4 个进程），断言 < 500 MB；`workingSetSize` 合计 624 MB 仅作参考。
+- 对最终打包的 `dist/win-unpacked/CodexVault.exe`（v1.5.0）执行同一套端到端测试：**162 项断言全部通过**，页面/控制台错误为 0，私有内存 285–293 MB（4 个进程，两次复测：285 / 293 MB），`workingSetSize` 合计 628–634 MB；已核对 `app.asar` 版本 1.4.0、作者 Zaaaki，主进程包含 `CodexNetworkGuard / runNetworkProbe / classifyNetwork / restartProxyProcess / applyUserProxyEnv / runNetworkCleanup / mergeCloudAccounts / repairCodexNetwork / BackupPassphraseStore / resolveCodexLaunchConfig`，渲染层包含「网络健康 / 清理网络残留 / 重新打开代理 / 代理异常时自动重新打开代理 / 为所有 Codex 启动方式写入用户级代理环境变量」等文案，并保留 `await import("node:sqlite")` 动态导入。
 - ZIP 兼容性：生成的压缩包已通过 Windows 自带 `Expand-Archive` 解压并逐字节比对 `backup.cvault` 与 `meta.json`。
 - 蓝奏云无凭据探测：在隐藏 Electron 窗口中打开 `pc.woozooo.com/account.php?action=login` 会跳转至 `accounts.woozooo.com/accounts.php?action=login&ref=pc.woozooo.com` 登录页并渲染出 `#username`、`#password`、`#s3` 表单（登录按钮通过异步请求提交并跳转 `acc.php` 完成会话）。
 - 真实蓝奏云账号验证（2026-12-17）：使用隔离数据目录启动应用，在界面完成「连接并同步」→ 隐藏窗口真实登录 → 读取资料与 UID → 扫描已有 `CodexVault` 文件夹 → 上传加密 ZIP → 首页卡片显示已连接与备份数 → 「云端恢复」下载、解密并合并成功（页面/控制台错误为 0）；验证上传的测试备份随后已删除，账号凭据未写入仓库或文档；该验证在源码构建与打包后的 `dist/win-unpacked/CodexVault.exe` 上均通过。
@@ -338,13 +344,14 @@ src/main/vault/
 src/main/index.ts      # 窗口、托盘、内存调优、网络监测、BackgroundKeeper、CodexNetworkGuard 与刷新定时器生命周期
 src/renderer/src/
 ├─ App.tsx            # 页面、切换流水线状态、首页云状态、Codex 开关与网络状态订阅、懒加载与 Suspense、续接条、手势与快捷键
-├─ components/        # Sidebar（版本署名）、OverviewPage（重连/需重新登录提示）、AccountDetail、QuotaCard、SwitchConfirmModal、CloudModal（免密/展开更换）、CloudAccountsModal、RestoreReportModal、DiagnosticsModal（重连横幅 + 代理修复）、NetworkHealthCard（网络健康三盏灯 + 趋势 + 一键修复）、ErrorBoundary 等
+├─ components/        # Sidebar（版本署名）、OverviewPage（重连/需重新登录提示）、AccountDetail、QuotaCard、SwitchConfirmModal、CloudModal（免密/展开更换）、CloudAccountsModal、RestoreReportModal、DiagnosticsModal（重连横幅 + 代理修复）、NetworkHealthCard（网络健康三盏灯 + 趋势 + 一键修复）、StatusHub（融合式状态中枢）、ErrorBoundary 等
 ├─ hooks/useNow.ts    # 秒级时钟（详情 / 总览 / 侧栏倒计时）
 ├─ hooks/useLoginFlow.ts / useBatchLogin.ts # 单账户登录、批量登录队列与进度
 ├─ lib/adaptive-engine.ts # 自适应框架引擎（布局/密度/减少动效令牌）
 ├─ lib/async-data.ts  # AsyncResource（过期数据先展示）+ ProgressiveLoader（多轮渐进加载）
 ├─ lib/diagnostics-resource.ts # 诊断共享缓存（总览 / 设置 / 详情弹窗 / 一键清理同步）
 ├─ lib/network-resource.ts # 网络健康共享缓存（探测结果 + 趋势 + 用户环境变量状态）
+├─ styles/theme-dark.generated.css # 暗色主题覆盖（由 scripts/gen-dark-theme.mjs 生成，勿手改）
 ├─ lib/format.ts      # 时间、额度与倒计时纯函数（countdownText / resetCountdown）
 ├─ lib/login-lines.ts # 批量账号行解析
 └─ styles.css         # 浅色视觉系统、能量圈、切换进度、云卡片、动效

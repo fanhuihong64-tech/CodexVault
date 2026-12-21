@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Cloud, CloudDownload, CloudUpload, Database, Play, Plus, Power, RefreshCw, Repeat2, Wifi } from 'lucide-react';
+import { AlertTriangle, Check, Cloud, CloudDownload, CloudUpload, Database, Gauge, Play, Plus, Power, RefreshCw, Repeat2, Wifi } from 'lucide-react';
 import type { AccountView, CloudStatus, DiagnosticsSummary, NetworkHealthSnapshot, NetworkStatus, QuotaWindow, RuntimeDetection } from '@shared/types';
 import type { UiTone } from '../lib/format';
 import { normalizePlan, planLabel } from '@shared/format';
@@ -18,6 +18,7 @@ import {
 } from '../lib/format';
 import { ResetRing } from './ResetRing';
 import { NetworkHealthCard } from './NetworkHealthCard';
+import { StatusHub, type HubIssue, type HubTile } from './StatusHub';
 import { useNow } from '../hooks/useNow';
 
 interface OverviewPageProps {
@@ -246,6 +247,207 @@ export function OverviewPage({
     ? '运行中' + (runtime?.processNames?.length ? ' · ' + runtime.processNames.join('、') : '')
     : '未运行';
 
+  const proxyProbe = networkHealth?.probe.proxy;
+  const proxyText = !proxyProbe
+    ? '代理检测中'
+    : !proxyProbe.configured
+      ? '未配置代理'
+      : (proxyProbe.url ?? '') + (proxyProbe.listening ? ' 正常' : ' 未启动');
+  const proxyTone: HubTile['tone'] = !proxyProbe || !proxyProbe.configured ? 'neutral' : proxyProbe.listening ? 'ok' : 'danger';
+
+  const activeQuotaText = (() => {
+    if (!activeAccount) return '未指定当前账户';
+    if (activeAccount.authMode !== 'oauth') return 'API Key 不查询额度';
+    const quota = activeAccount.quota;
+    if (!quota) return '尚无额度数据';
+    const parts = [quota.primary, quota.secondary]
+      .filter(Boolean)
+      .map((window) => windowChipLabel(window!) + ' ' + Math.round(window!.remainingPercent) + '%');
+    return parts.join(' · ') || '尚无额度数据';
+  })();
+
+  const hubMeta = [
+    network ? '网络检测 ' + formatClock(network.checkedAt) : '网络检测中',
+    networkHealth ? '归因「' + networkHealth.probe.title + '」' : null,
+    runtime ? '历史 ' + (runtime.sessionFiles + runtime.archivedFiles) + ' 个会话' : null
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const hubTiles: HubTile[] = [
+    {
+      key: 'codex',
+      label: 'Codex',
+      icon: <Power size={15} />,
+      value: codexStatusText,
+      tone: codexRunning ? 'ok' : 'neutral',
+      meta: runtime ? (runtime.authMatchesActive ? '本机登录一致' : '本机登录待校准') + ' · 额度' + quotaText : undefined,
+      actions: (
+        <>
+          <button className="btn btn--primary btn--xs" onClick={onOpenCodex} disabled={codexBusy !== null}>
+            {codexBusy === 'open' ? <RefreshCw size={13} className="spin" /> : <Play size={13} />}
+            {codexBusy === 'open' ? '打开中…' : '打开 Codex'}
+          </button>
+          <button className="btn btn--secondary btn--xs" onClick={onCloseCodex} disabled={codexBusy !== null}>
+            {codexBusy === 'close' ? <RefreshCw size={13} className="spin" /> : <Power size={13} />}
+            {codexBusy === 'close' ? '关闭中…' : '关闭 Codex'}
+          </button>
+          <button className="btn btn--ghost btn--xs" onClick={onDetectRuntime} disabled={runtimeBusy}>
+            <RefreshCw size={13} className={runtimeBusy ? 'spin' : ''} />
+            {runtimeBusy ? '检测中' : '重新检测'}
+          </button>
+        </>
+      )
+    },
+    {
+      key: 'network',
+      label: '网络',
+      icon: <Wifi size={15} />,
+      value: networkLabel,
+      tone: networkTone,
+      meta: proxyText + (proxyTone === 'danger' ? ' · 需要处理' : ''),
+      actions: (
+        <button className="btn btn--ghost btn--xs" onClick={onCheckNetwork} disabled={networkBusy}>
+          <RefreshCw size={13} className={networkBusy ? 'spin' : ''} />
+          {networkBusy ? '检测中…' : '刷新网络'}
+        </button>
+      )
+    },
+    {
+      key: 'quota',
+      label: '额度',
+      icon: <Gauge size={15} />,
+      value: activeQuotaText,
+      tone: quotaAlert ? 'warn' : activeAccount ? 'ok' : 'neutral',
+      meta: activeName ? '当前 ' + activeName : '尚未指定当前账户'
+    },
+    {
+      key: 'cloud',
+      label: '云同步',
+      icon: <Cloud size={15} />,
+      value: cloud?.connected ? '已连接 · ' + (cloud.username ?? '') + ' · ' + (cloud.backupCount ?? 0) + ' 份备份' : '未连接',
+      tone: cloud?.connected ? 'ok' : 'neutral',
+      meta: cloud?.connected && cloud.lastBackup ? '上次 ' + relativeTime(cloud.lastBackup.at, now) : undefined,
+      actions: cloud?.connected ? (
+        <>
+          <button className="btn btn--primary btn--xs" onClick={onCloudSync} disabled={cloudBusy}>
+            {cloudBusy ? <RefreshCw size={13} className="spin" /> : <CloudUpload size={13} />}
+            {cloudBusy ? '同步中' : '立即同步'}
+          </button>
+          <button className="btn btn--secondary btn--xs" onClick={onCloudRestore} disabled={cloudBusy}>
+            <CloudDownload size={13} />
+            云端恢复
+          </button>
+          <button className="btn btn--secondary btn--xs" onClick={onCloudAccounts} disabled={cloudBusy}>
+            <Database size={13} />
+            云端凭证
+          </button>
+          <button className="btn btn--ghost btn--xs" onClick={onCloudDisconnect} disabled={cloudBusy}>
+            断开
+          </button>
+        </>
+      ) : (
+        <>
+          <button className="btn btn--primary btn--xs" onClick={onCloudConnect} disabled={cloudBusy}>
+            <CloudUpload size={13} />
+            连接并同步
+          </button>
+          <button className="btn btn--secondary btn--xs" onClick={onCloudRestore} disabled={cloudBusy}>
+            <CloudDownload size={13} />
+            登录并拉取
+          </button>
+        </>
+      )
+    }
+  ];
+
+  const hubIssues: HubIssue[] = [];
+  const probe = networkHealth?.probe;
+  const reconnectLoop = Boolean(diagnostics?.codexReconnects?.active && (diagnostics?.codexReconnects?.count ?? 0) >= 2);
+  if (probe && probe.severity !== 'ok') {
+    hubIssues.push({
+      key: 'network',
+      tone: probe.severity === 'danger' ? 'danger' : 'warn',
+      title: probe.title,
+      detail: probe.detail + ' ' + probe.advice,
+      actions: (
+        <>
+          <button className="btn btn--primary btn--xs" onClick={onNetworkRepairCodex} disabled={networkHealthBusy !== null}>
+            应用代理并重启 Codex
+          </button>
+          <button className="btn btn--secondary btn--xs" onClick={onNetworkCleanup} disabled={networkHealthBusy !== null}>
+            清理网络残留
+          </button>
+        </>
+      )
+    });
+  }
+  if (reconnectLoop && !(probe && probe.cause === 'codex-reconnect')) {
+    hubIssues.push({
+      key: 'reconnect',
+      tone: 'warn',
+      title: 'Codex 反复重连 ' + (diagnostics?.codexReconnects?.count ?? 0) + ' 次',
+      detail: diagnostics?.codexReconnects?.lastMessage ?? 'durable 连接尚未恢复',
+      actions: (
+        <>
+          <button className="btn btn--primary btn--xs" onClick={onNetworkRepairCodex} disabled={networkHealthBusy !== null}>
+            应用代理并重启 Codex
+          </button>
+          <button className="btn btn--secondary btn--xs" onClick={onShowDiagnostics}>
+            查看报错
+          </button>
+        </>
+      )
+    });
+  }
+  if (diagnostics && diagnostics.codexErrorCount > 0) {
+    hubIssues.push({
+      key: 'errors',
+      tone: 'warn',
+      title: 'Codex 报错 ' + diagnostics.codexErrorCount + ' 条',
+      ...(diagnostics.codexErrors[0]?.message ? { detail: diagnostics.codexErrors[0].message } : {}),
+      actions: (
+        <button className="btn btn--secondary btn--xs" onClick={onShowDiagnostics}>
+          查看详情
+        </button>
+      )
+    });
+  }
+  if (reloginAccounts.length > 0) {
+    hubIssues.push({
+      key: 'relogin',
+      tone: 'danger',
+      title: '需重新登录 ' + reloginAccounts.length + ' 个账户',
+      detail: reloginAccounts.map((account) => accountDisplayName(account)).join('、') + ' 的凭证已失效，已从自动切换候选中剔除。',
+      actions: (
+        <button className="btn btn--secondary btn--xs" onClick={() => onOpen(reloginAccounts[0].id)}>
+          去处理
+        </button>
+      )
+    });
+  }
+  if (quotaAlert) {
+    hubIssues.push({
+      key: 'quota',
+      tone: 'warn',
+      title: '额度预警',
+      detail: quotaAlert.detail,
+      actions: quotaAlert.backup ? (
+        <button className="btn btn--primary btn--xs" onClick={() => onSwitch(quotaAlert.backup as AccountView)}>
+          切换到 {accountDisplayName(quotaAlert.backup)}
+        </button>
+      ) : undefined
+    });
+  }
+  hubTiles.push({
+    key: 'issues',
+    label: '待处理',
+    icon: <AlertTriangle size={15} />,
+    value: hubIssues.length + ' 项',
+    tone: hubIssues.length ? (hubIssues.some((issue) => issue.tone === 'danger') ? 'danger' : 'warn') : 'ok',
+    meta: hubIssues.length ? '见下方列表' : '一切正常'
+  });
+
   return (
     <main className="page-scroll">
       <div className="page page--wide">
@@ -266,182 +468,28 @@ export function OverviewPage({
           </div>
         </header>
 
-        <div className="system-bar">
-          <div className="system-bar__group">
-            <span className="system-bar__icon"><Power size={15} /></span>
-            <div className="system-bar__main">
-              <strong>Codex 应用</strong>
-              <span className="system-bar__detail">{codexStatusText}</span>
-              {diagnostics && diagnostics.codexErrorCount > 0 && (
-                <button
-                  type="button"
-                  className="system-bar__error system-bar__error--action"
-                  onClick={onShowDiagnostics}
-                  title={(diagnostics.codexErrors[0]?.message ?? '检测到 Codex 报错') + ' · 点击查看详情'}
-                >
-                  <AlertTriangle size={12} />
-                  Codex 报错 {diagnostics.codexErrorCount} 条
-                </button>
-              )}
-              {diagnostics?.codexReconnects &&
-                diagnostics.codexReconnects.active &&
-                diagnostics.codexReconnects.count >= 2 && (
-                  <button
-                    type="button"
-                    className="system-bar__error system-bar__error--action system-bar__reconnect"
-                    onClick={onShowDiagnostics}
-                    title={(diagnostics.codexReconnects.lastMessage ?? 'Codex 远程连接反复重连') + ' · 点击查看并修复'}
-                  >
-                    <AlertTriangle size={12} />
-                    Codex 反复重连 {diagnostics.codexReconnects.count} 次
-                  </button>
-                )}
-            </div>
-            <div className="system-bar__actions">
-              <button className="btn btn--primary btn--xs" onClick={onOpenCodex} disabled={codexBusy !== null}>
-                {codexBusy === 'open' ? <RefreshCw size={13} className="spin" /> : <Play size={13} />}
-                {codexBusy === 'open' ? '打开中…' : '打开 Codex'}
-              </button>
-              <button className="btn btn--secondary btn--xs" onClick={onCloseCodex} disabled={codexBusy !== null}>
-                {codexBusy === 'close' ? <RefreshCw size={13} className="spin" /> : <Power size={13} />}
-                {codexBusy === 'close' ? '关闭中…' : '关闭 Codex'}
-              </button>
-            </div>
-          </div>
-          <span className="system-bar__divider" aria-hidden="true" />
-          <div className="system-bar__group system-bar__group--net" title={networkTitle}>
-            <span className="system-bar__icon"><Wifi size={15} /></span>
-            <div className="system-bar__main">
-              <strong>GPT 网络</strong>
-              <span className="net-state" role="status">
-                <span className={'status-dot ' + networkDot} />
-                <span className="net-state__text">{networkLabel}</span>
-              </span>
-            </div>
-            <span className="system-bar__meta">{network ? '上次 ' + formatClock(network.checkedAt) : '正在检测'}</span>
-            <button
-              className="icon-btn system-bar__refresh"
-              onClick={onCheckNetwork}
-              disabled={networkBusy}
-              aria-label="刷新网络检测"
-              title="刷新网络检测"
-            >
-              <RefreshCw size={13} className={networkBusy ? 'spin' : ''} />
-            </button>
-          </div>
-        </div>
-
-        <div className={'cloud-card' + (cloud?.connected ? ' is-connected' : '')}>
-          <span className="cloud-card__icon"><Cloud size={16} /></span>
-          <div className="cloud-card__main">
-            <strong>蓝奏云备份</strong>
-            <span className="cloud-card__detail">
-              {cloud?.connected
-                ? '已连接 · ' +
-                  (cloud.username ?? '') +
-                  (cloud.uid ? ' · UID ' + cloud.uid : '') +
-                  ' · ' +
-                  (cloud.folderName || 'CodexVault') +
-                  ' · ' +
-                  (cloud.backupCount ?? 0) +
-                  ' 份备份' +
-                  (cloud.lastBackup ? ' · 上次 ' + relativeTime(cloud.lastBackup.at, now) : '')
-                : '未连接'}
-            </span>
-          </div>
-          <div className="cloud-card__actions">
-            {cloud?.connected ? (
-              <>
-                <button className="btn btn--primary btn--xs" onClick={onCloudSync} disabled={cloudBusy}>
-                  {cloudBusy ? <RefreshCw size={13} className="spin" /> : <CloudUpload size={13} />}
-                  {cloudBusy ? '同步中' : '立即同步'}
-                </button>
-                <button className="btn btn--secondary btn--xs" onClick={onCloudRestore} disabled={cloudBusy}>
-                  <CloudDownload size={13} />
-                  云端恢复
-                </button>
-                <button className="btn btn--secondary btn--xs" onClick={onCloudAccounts} disabled={cloudBusy}>
-                  <Database size={13} />
-                  云端凭证
-                </button>
-                <button className="btn btn--ghost btn--xs" onClick={onCloudDisconnect} disabled={cloudBusy}>
-                  断开
-                </button>
-              </>
-            ) : (
-              <>
-                <button className="btn btn--primary btn--xs" onClick={onCloudConnect} disabled={cloudBusy}>
-                  <CloudUpload size={13} />
-                  连接并同步
-                </button>
-                <button className="btn btn--secondary btn--xs" onClick={onCloudRestore} disabled={cloudBusy}>
-                  <CloudDownload size={13} />
-                  登录并拉取
-                </button>
-              </>
-            )}
-          </div>
-        </div>
-
-        <NetworkHealthCard
-          health={networkHealth}
-          loading={networkHealthLoading}
-          busy={networkHealthBusy}
-          onRecheck={onNetworkRecheck}
-          onCleanup={onNetworkCleanup}
-          onRestartProxy={onNetworkRestartProxy}
-          onRepairCodex={onNetworkRepairCodex}
-          onNotify={onNotify}
+        <StatusHub
+          meta={hubMeta}
+          tiles={hubTiles}
+          issues={hubIssues}
+          rechecking={networkBusy || networkHealthLoading}
+          onRecheck={() => {
+            onCheckNetwork();
+            onNetworkRecheck();
+          }}
+          networkPanel={
+            <NetworkHealthCard
+              health={networkHealth}
+              loading={networkHealthLoading}
+              busy={networkHealthBusy}
+              onRecheck={onNetworkRecheck}
+              onCleanup={onNetworkCleanup}
+              onRestartProxy={onNetworkRestartProxy}
+              onRepairCodex={onNetworkRepairCodex}
+              onNotify={onNotify}
+            />
+          }
         />
-
-        {runtime && (
-          <div className="runtime-strip">
-            <span className={'status-dot ' + quotaTone} />
-            <strong>运行检测</strong>
-            <span className="runtime-strip__item">{runtime.authMatchesActive ? '本机登录一致' : '本机登录待校准'}</span>
-            <span className="runtime-strip__item">
-              {runtime.codexProcessRunning ? 'Codex 运行中' + (runtime.processNames.length ? '（' + runtime.processNames.join('、') + '）' : '') : 'Codex 未运行'}
-            </span>
-            <span className="runtime-strip__item">历史 {runtime.sessionFiles + runtime.archivedFiles} 个会话</span>
-            <span className="runtime-strip__item">额度{quotaText}</span>
-            {runtime.issues.length > 0 && <span className="runtime-strip__issue">{runtime.issues[0]}</span>}
-            <button className="btn btn--ghost btn--xs runtime-strip__btn" onClick={onDetectRuntime} disabled={runtimeBusy}>
-              <RefreshCw size={13} className={runtimeBusy ? 'spin' : ''} />
-              {runtimeBusy ? '检测中' : '重新检测'}
-            </button>
-          </div>
-        )}
-
-        {quotaAlert && (
-          <div className="quota-alert">
-            <AlertTriangle size={16} />
-            <div className="quota-alert__text">
-              <strong>额度预警</strong>
-              <span>{quotaAlert.detail}</span>
-            </div>
-            {quotaAlert.backup && (
-              <button className="btn btn--primary btn--xs" onClick={() => onSwitch(quotaAlert.backup as AccountView)}>
-                切换到 {accountDisplayName(quotaAlert.backup)}
-              </button>
-            )}
-          </div>
-        )}
-
-        {reloginAccounts.length > 0 && (
-          <div className="quota-alert relogin-alert">
-            <AlertTriangle size={16} />
-            <div className="quota-alert__text">
-              <strong>需重新登录 {reloginAccounts.length} 个账户</strong>
-              <span>
-                {reloginAccounts.map((account) => accountDisplayName(account)).join('、')}
-                {' '}的凭证已失效，已从自动切换候选中剔除；重新登录后自动恢复。
-              </span>
-            </div>
-            <button className="btn btn--secondary btn--xs" onClick={() => onOpen(reloginAccounts[0].id)}>
-              去处理
-            </button>
-          </div>
-        )}
 
         <div className="table-card">
           <div className="table-scroll">

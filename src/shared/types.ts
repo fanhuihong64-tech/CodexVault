@@ -129,6 +129,8 @@ export interface Settings {
   autoRestartProxy: boolean;
   /** Write user-level proxy environment variables so any Codex launch inherits them. */
   codexGlobalProxyEnv: boolean;
+  /** Appearance: follow the system, or force light / dark. */
+  theme: 'system' | 'light' | 'dark';
 }
 
 export interface HistorySummary {

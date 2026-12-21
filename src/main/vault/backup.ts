@@ -218,6 +218,7 @@ function sanitizeSettings(raw: unknown): Settings | undefined {
   if (typeof raw.autoSwitchThreshold === 'number' && Number.isFinite(raw.autoSwitchThreshold)) {
     settings.autoSwitchThreshold = Math.min(30, Math.max(5, Math.round(raw.autoSwitchThreshold)));
   }
+  if (raw.theme === 'system' || raw.theme === 'light' || raw.theme === 'dark') settings.theme = raw.theme;
   return settings;
 }
 

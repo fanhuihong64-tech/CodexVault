@@ -60,7 +60,8 @@ export const DEFAULT_SETTINGS = {
   autoCheckSubscription: true,
   autoRepairCodexNetwork: true,
   autoRestartProxy: true,
-  codexGlobalProxyEnv: true
+  codexGlobalProxyEnv: true,
+  theme: 'system'
 } as const;
 
 export const USAGE_PAGE_URL = 'https://chatgpt.com/codex/settings/usage';

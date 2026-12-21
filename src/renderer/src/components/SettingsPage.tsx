@@ -139,6 +139,34 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
 
           <section className="card settings-section">
             <div className="settings-section__head">
+              <h2>外观</h2>
+            </div>
+            <div className="setting-row">
+              <div className="setting-row__text">
+                <strong>主题</strong>
+              </div>
+              <div className="segmented segmented--small" role="radiogroup" aria-label="主题">
+                {(['system', 'light', 'dark'] as const).map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    role="radio"
+                    aria-checked={(settings.theme ?? 'system') === value}
+                    className={'segmented__item' + ((settings.theme ?? 'system') === value ? ' is-active' : '')}
+                    disabled={saving}
+                    onClick={() => {
+                      if ((settings.theme ?? 'system') !== value) void update({ theme: value });
+                    }}
+                  >
+                    {value === 'system' ? '跟随系统' : value === 'light' ? '浅色' : '深色'}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </section>
+
+          <section className="card settings-section">
+            <div className="settings-section__head">
               <h2>自动刷新</h2>
             </div>
             <div className="setting-row setting-row--stack">

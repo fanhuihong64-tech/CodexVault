@@ -512,3 +512,32 @@
 - 打包后的 exe 冒烟：打包后的 `dist/win-unpacked/CodexVault.exe`（v1.4.0）冒烟 158 项通过（两次复测，0 页面 / 控制台错误，私有内存 293–296 MB / 4 进程：296 / 293 MB，workingSet 629–633 MB）；`app.asar` 已核对版本 1.4.0、作者 Zaaaki，主进程包含 `CodexNetworkGuard / runNetworkProbe / classifyNetwork / restartProxyProcess / applyUserProxyEnv / runNetworkCleanup / mergeCloudAccounts / repairCodexNetwork / BackupPassphraseStore / resolveCodexLaunchConfig`，渲染层包含「网络健康 / 清理网络残留 / 重新打开代理 / 代理异常时自动重新打开代理 / 为所有 Codex 启动方式写入用户级代理环境变量」；最终哈希见 README「安装与交付物」。首次打包因直连下载签名工具超时失败，改用系统代理（`HTTPS_PROXY=http://127.0.0.1:7890`）后成功。。
 - 真实环境：只读探测 `runNetworkProbe` 在本机返回 `cause=healthy`、代理 `http://127.0.0.1:7890`（windows、监听中）、归属进程 `FlClashCore.exe`（含原命令行）、DNS 正常、经代理 HTTP 401（约 3.1 s）、代理正常时跳过直连；端口归属进程识别、显式代理 / 直连探测语义、v1.3.0 的代理注入已在真实 Codex 上验证；v1.4.0 的代理自动重启、用户级环境变量写入与一键清理未在真实故障场景中触发验证（由单元测试与 mock 冒烟覆盖），以避免在开发过程中中断本机网络。
 
+## 20. 第十一版（v1.5.0）：融合式状态中枢、统一设计系统与暗色主题
+
+### 20.1 背景与范围
+
+- 痛点：首页按「一个功能一张卡片」堆叠（系统条、蓝奏云卡片、网络健康卡片、运行检测条、额度预警、需重新登录提醒），在 1440×920 窗口里账户表格被挤到首屏底部。
+- 方案：信息架构融合为「状态中枢」＋统一设计系统令牌＋浅色 / 深色 / 跟随系统外观；一次性实现。
+- 用户决策：方向 = 融合式状态中枢 + 统一设计系统；节奏 = 一次性全部实现；暗色模式 = 需要，可切换并跟随系统。
+
+### 20.2 状态中枢（StatusHub + OverviewPage）
+
+- `StatusHub` 为纯展示组件：`tiles`（摘要块）、`issues`（待处理列表）、`networkPanel`（按需展开的网络详情）与 `onRecheck`。
+- 五块摘要：Codex（运行状态、本机登录一致性、打开 / 关闭 / 重新检测）、网络（GPT 网络状态 + 代理摘要 + 刷新）、额度（当前账户两个窗口的剩余百分比）、云同步（连接状态、备份数、上次时间与全部云操作）、待处理（数量与严重级别）。
+- 待处理列表按优先级聚合：网络归因异常（`probe.severity !== 'ok'`，动作：应用代理并重启 Codex / 清理网络残留）、Codex 反复重连（诊断重连统计，动作：应用代理并重启 Codex / 查看报错）、Codex 报错（查看详情）、需重新登录（去处理）、额度预警（一键切换到健康备用）。全部正常时显示「当前没有需要处理的问题」。
+- 原 `NetworkHealthCard` 保留为「网络详情」面板内容，首页默认折叠；系统条、云卡片、运行检测条、额度预警与重新登录提醒的独立卡片全部移除。
+- 账户表格回到首屏；样式全部使用 CSS 变量（`--surface / --surface-2 / --line / --text / --blue-soft / --amber-soft / --red-soft` 等）。
+
+### 20.3 统一设计系统与暗色主题
+
+- 令牌：现有 `:root` 令牌体系上追加暗色覆盖；新增组件只用令牌，不再写死颜色。
+- `scripts/gen-dark-theme.mjs`：解析 `styles.css`，对硬编码颜色按角色重映射并生成 `src/renderer/src/styles/theme-dark.generated.css`（约 140 条规则）：背景按亮度映射到 `--surface / --surface-2 / --line-strong`，浅色带色调的背景映射到对应 `*-soft`，浅色边框映射到 `--line / --line-strong` 或 `*-border`，深色文字映射到 `--text / --text-2 / --text-3`，高饱和强调色映射到状态色令牌，纯色强调（按钮、状态点）保持不变；`@media` 规则保持原样包裹。运行 `npm run theme:gen` 重新生成。
+- 外观设置：`Settings.theme = 'system' | 'light' | 'dark'`（默认 `system`），进入 `DEFAULT_SETTINGS`、`coerceSettings`、`updateSettings`、备份清洗与设置页「外观」分段控件；渲染层按设置与 `prefers-color-scheme` 解析后写入 `<html data-theme>` 与 `color-scheme`，并缓存到 `localStorage`，`main.tsx` 在首帧前应用缓存避免闪烁。
+
+### 20.4 验证
+
+- `npm run typecheck` 通过；单元测试 25 个文件 165 条通过（备份夹具补充 `theme`）。
+- 源码冒烟 162 项通过、0 页面 / 控制台错误、28 张截图（新增 `28-overview-dark.png`）：状态中枢五块摘要、待处理列表（Codex 反复重连 / Codex 报错 / 额度预警）、按需展开的网络详情、设置页外观切换（深色 → 跟随系统）、云同步与 Codex 开关均改为中枢内操作后继续通过；私有内存 283 MB / 4 进程（workingSet 624 MB）。
+- 打包后的 exe 冒烟：打包后的 `dist/win-unpacked/CodexVault.exe`（v1.5.0）冒烟 162 项通过（两次复测，0 页面 / 控制台错误，私有内存 285–293 MB / 4 进程：285 / 293 MB，workingSet 628–634 MB）；`app.asar` 已核对版本 1.5.0、作者 Zaaaki，渲染层包含「状态中枢 / 待处理 / 网络详情 / hub-tile / data-theme / 跟随系统」。打包需经系统代理下载签名工具；代理未运行时会失败并提示。。
+- 截图核对：浅色与暗色首页均无溢出或对比度问题，账户表格位于首屏。
+

@@ -190,6 +190,26 @@ export function App() {
     if (snapshot) document.documentElement.dataset.platform = snapshot.meta.platform;
   }, [snapshot]);
 
+  // Appearance: follow the system or force light / dark; the resolved theme is cached for the next launch.
+  const themePreference = snapshot?.settings.theme ?? 'system';
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = (): void => {
+      const resolved = themePreference === 'system' ? (media.matches ? 'dark' : 'light') : themePreference;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.style.colorScheme = resolved;
+      try {
+        localStorage.setItem('codexvault.theme', resolved);
+      } catch {
+        // Storage is optional.
+      }
+    };
+    apply();
+    if (themePreference !== 'system') return;
+    media.addEventListener('change', apply);
+    return () => media.removeEventListener('change', apply);
+  }, [themePreference]);
+
   const accountCount = snapshot?.accounts.length ?? 0;
   const hasSnapshot = snapshot !== null;
   const refreshCloudStatus = useCallback(async (): Promise<void> => {

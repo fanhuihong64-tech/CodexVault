@@ -19,7 +19,8 @@ function makePayload(): BackupPayload {
       autoCheckSubscription: true,
       autoRepairCodexNetwork: true,
       autoRestartProxy: true,
-      codexGlobalProxyEnv: true
+      codexGlobalProxyEnv: true,
+      theme: 'system'
     },
     accounts: [
       {

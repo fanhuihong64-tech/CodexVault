@@ -1,6 +1,6 @@
 {
   "name": "codex-vault",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "CodexVault — local-first credential vault and quota ledger for Codex / ChatGPT accounts.",
   "author": "Zaaaki",
   "license": "MIT",
@@ -23,6 +23,7 @@
     "test:watch": "vitest",
     "smoke": "node scripts/smoke.mjs",
     "icons": "node scripts/generate-icons.mjs",
+    "theme:gen": "node scripts/gen-dark-theme.mjs",
     "dist:win": "npm run build && electron-builder --win --x64",
     "dist:win:dir": "npm run build && electron-builder --win --x64 --dir",
     "dist:mac": "npm run build && electron-builder --mac"

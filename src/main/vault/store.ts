@@ -305,6 +305,7 @@ export class VaultStore {
       if (typeof input.autoRepairCodexNetwork === 'boolean') settings.autoRepairCodexNetwork = input.autoRepairCodexNetwork;
       if (typeof input.autoRestartProxy === 'boolean') settings.autoRestartProxy = input.autoRestartProxy;
       if (typeof input.codexGlobalProxyEnv === 'boolean') settings.codexGlobalProxyEnv = input.codexGlobalProxyEnv;
+      if (input.theme === 'system' || input.theme === 'light' || input.theme === 'dark') settings.theme = input.theme;
     }
     return settings;
   }
@@ -427,6 +428,12 @@ export class VaultStore {
     if (patch.codexGlobalProxyEnv !== undefined) {
       if (typeof patch.codexGlobalProxyEnv !== 'boolean') throw new VaultValidationError('全局代理环境设置无效。');
       next.codexGlobalProxyEnv = patch.codexGlobalProxyEnv;
+    }
+    if (patch.theme !== undefined) {
+      if (patch.theme !== 'system' && patch.theme !== 'light' && patch.theme !== 'dark') {
+        throw new VaultValidationError('外观设置无效。');
+      }
+      next.theme = patch.theme;
     }
     this.data.settings = next;
     await this.persist();

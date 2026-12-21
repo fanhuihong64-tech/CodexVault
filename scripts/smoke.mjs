@@ -254,9 +254,10 @@ try {
   await page.waitForTimeout(250);
 
   // 4. Runtime detection strip + overview table
-  const runtimeText = await page.locator('.runtime-strip').innerText();
-  check('runtime strip rendered', runtimeText.includes('运行检测') && runtimeText.includes('本机登录一致') && runtimeText.includes('历史 3 个会话'));
-  check('runtime strip process state', runtimeText.includes('Codex 未运行') || runtimeText.includes('Codex 运行中'));
+  const hubText = (await page.locator('.hub').innerText()).replace(/\s+/g, ' ');
+  check('status hub rendered with tiles', hubText.includes('状态中枢') && hubText.includes('Codex') && hubText.includes('网络') && hubText.includes('额度') && hubText.includes('云同步') && hubText.includes('待处理'));
+  check('status hub shows runtime summary', hubText.includes('本机登录一致') && hubText.includes('历史 3 个会话'));
+  check('status hub shows Codex process state', hubText.includes('Codex 未运行') || hubText.includes('Codex 运行中'));
   const overviewText = await page.locator('.page-scroll').innerText();
   check('overview shows both accounts', overviewText.includes('Lin Yue') && overviewText.includes('Ops 备用'));
   check('overview shows all quota columns', overviewText.includes('5 小时额度') && overviewText.includes('每周额度') && overviewText.includes('会员到期') && overviewText.includes('隔离空间'));
@@ -271,18 +272,12 @@ try {
   await page.waitForTimeout(1250);
   const countdownSecond = (await page.locator('.overview-table .qcell__countdown').first().innerText()).trim();
   check('reset countdown ticks in real time', /^(?:\d+ 天 )?\d{2}:\d{2}:\d{2}$/.test(countdownFirst) && countdownFirst !== countdownSecond);
-  await page.waitForFunction(() => /^正常 · \d+ ms$/.test(document.querySelector('.system-bar .net-state__text')?.textContent?.trim() ?? ''), undefined, { timeout: 15_000 });
-  const systemBarText = (await page.locator('.system-bar').innerText()).replace(/\s+/g, ' ');
-  check(
-    'overview system bar shows Codex controls and GPT network status',
-    systemBarText.includes('Codex 应用') && systemBarText.includes('打开 Codex') && systemBarText.includes('关闭 Codex') && systemBarText.includes('GPT 网络') && /正常 · \d+ ms/.test(systemBarText)
-  );
-  check(
-    'network monitor shows online probe state with last check time',
-    (await page.locator('.system-bar .net-state .status-dot.is-on').count()) === 1 && /上次 \d{2}:\d{2}/.test(await page.locator('.system-bar__meta').innerText())
-  );
+  await page.waitForFunction(() => /^正常 · \d+ ms$/.test(document.querySelector('.hub-tile--network .hub-tile__value')?.textContent?.trim() ?? ''), undefined, { timeout: 15_000 });
+  const networkTileText = (await page.locator('.hub-tile--network').innerText()).replace(/\s+/g, ' ');
+  check('network tile shows GPT network status and proxy summary', /正常 · \d+ ms/.test(networkTileText) && networkTileText.includes('刷新网络'));
+  check('network tile shows the online dot', (await page.locator('.hub-tile--network .status-dot.is-on').count()) === 1);
   const networkProbesBefore = mock.log.filter((entry) => entry.path === '/cdn-cgi/trace' && entry.ok).length;
-  await page.locator('.system-bar__refresh').click();
+  await page.locator('.hub-tile--network button', { hasText: '刷新网络' }).click();
   await page.waitForTimeout(600);
   check('network monitor manual refresh re-probes the GPT endpoint', mock.log.filter((entry) => entry.path === '/cdn-cgi/trace' && entry.ok).length > networkProbesBefore);
   const adaptive = await page.evaluate(() => ({
@@ -296,8 +291,9 @@ try {
   );
   await shot(page, '05-accounts-overview.png');
 
-  // 4a. Home network health card: attribution lights, fluctuation trend and one-click actions
-  await page.waitForSelector('.network-card .network-lights', { timeout: 30_000 });
+  // 4a. Network detail panel inside the status hub: attribution lights, fluctuation trend and one-click actions
+  await page.locator('.hub__panel-toggle').click();
+  await page.waitForSelector('.hub__panel .network-card .network-lights', { timeout: 30_000 });
   const networkCardText = (await page.locator('.network-card').innerText()).replace(/\s+/g, ' ');
   check(
     'home network health card shows attribution, lights and trend',
@@ -334,16 +330,11 @@ try {
   await shot(page, '27-network-health.png');
 
   // 4b. Codex error details + one-click cleanup (shared diagnostics resource)
-  await page.waitForSelector('.system-bar__error--action:not(.system-bar__reconnect)', { timeout: 15_000 });
-  check(
-    'overview surfaces Codex error count from Codex logs',
-    (await page.locator('.system-bar__error--action:not(.system-bar__reconnect)').innerText()).replace(/\s+/g, ' ').includes('Codex 报错 2 条')
-  );
-  check(
-    'overview surfaces repeated Codex reconnect loop',
-    (await page.locator('.system-bar__reconnect').innerText()).replace(/\s+/g, ' ').includes('Codex 反复重连 2 次')
-  );
-  await page.locator('.system-bar__error--action:not(.system-bar__reconnect)').click();
+  await page.waitForSelector('.hub-issue', { timeout: 15_000 });
+  const hubIssueText = (await page.locator('.hub__issues').innerText()).replace(/\s+/g, ' ');
+  check('status hub surfaces Codex error count from Codex logs', hubIssueText.includes('Codex 报错 2 条'));
+  check('status hub surfaces repeated Codex reconnect loop', hubIssueText.includes('Codex 反复重连 2 次'));
+  await page.locator('.hub-issue', { hasText: 'Codex 报错' }).locator('button', { hasText: '查看详情' }).click();
   await page.waitForSelector('#diagnostics-modal-title');
   const diagModalText = (await page.locator('.modal--diagnostics').innerText()).replace(/\s+/g, ' ');
   check(
@@ -382,7 +373,7 @@ try {
   );
   await page.locator('.modal--diagnostics button', { hasText: '完成' }).click();
   await page.waitForSelector('#diagnostics-modal-title', { state: 'detached' });
-  check('cleared diagnostics remove the overview error badge', (await page.locator('.system-bar__error--action').count()) === 0);
+  check('cleared diagnostics remove the hub error issues', (await page.locator('.hub-issue', { hasText: 'Codex 报错' }).count()) === 0 && (await page.locator('.hub-issue', { hasText: '反复重连' }).count()) === 0);
   await dismissToasts(page);
 
   // 5. Switch through confirm -> seven-stage pipeline -> result checks
@@ -431,17 +422,18 @@ try {
   check('space folders created per account', spaceDirs.length === 2 && spaceDirs.every((name) => /^SP-[0-9A-F]{4}$/.test(name)));
   const resumeBarText = await page.locator('.resume-bar').innerText();
   check('resume bar visible after switch', resumeBarText.includes('已保留上次任务') && resumeBarText.includes('Lin Yue → Ops 备用') && resumeBarText.includes('3 个会话文件'));
-  const runtimeAfter = await page.locator('.runtime-strip').innerText();
-  check('runtime strip matches switched account', runtimeAfter.includes('本机登录一致') && runtimeAfter.includes('历史 3 个会话'));
-  const quotaAlertText = await page.locator('.quota-alert').innerText();
-  check('quota alert suggests backup', quotaAlertText.includes('额度预警') && quotaAlertText.includes('Ops 备用') && quotaAlertText.includes('建议切换到 Lin Yue'));
-  check('quota alert has quick switch button', (await page.locator('.quota-alert button').innerText()).includes('切换到 Lin Yue'));
+  const hubAfter = (await page.locator('.hub').innerText()).replace(/\s+/g, ' ');
+  check('status hub matches switched account', hubAfter.includes('本机登录一致') && hubAfter.includes('历史 3 个会话'));
+  const quotaIssue = page.locator('.hub-issue', { hasText: '额度预警' });
+  const quotaAlertText = (await quotaIssue.innerText()).replace(/\s+/g, ' ');
+  check('quota issue suggests backup', quotaAlertText.includes('额度预警') && quotaAlertText.includes('Ops 备用') && quotaAlertText.includes('建议切换到 Lin Yue'));
+  check('quota issue has quick switch button', (await quotaIssue.locator('button').innerText()).includes('切换到 Lin Yue'));
   check('sidebar now marks Ops as current', (await page.locator('.side-account.is-current').innerText()).includes('Ops 备用'));
   check('titlebar reflects current account', (await page.locator('.titlebar').innerText()).includes('当前 Ops 备用'));
   await shot(page, '08-accounts-overview-switched.png');
 
   // 7. Runtime re-detection
-  await page.locator('.runtime-strip__btn', { hasText: '重新检测' }).click();
+  await page.locator('.hub-tile--codex button', { hasText: '重新检测' }).click();
   await page.locator('.toast', { hasText: '检测完成' }).waitFor();
   await dismissToasts(page);
   check('runtime detection triggered by button', true);
@@ -750,7 +742,21 @@ try {
   await page.locator('.sidebar .nav-item', { hasText: '设置' }).click();
   await page.waitForSelector('.settings-section');
   const settingsPageText = (await page.locator('.page-scroll').innerText()).replace(/\s+/g, ' ');
-  check('settings shows version 1.4.0 and developer Zaaaki', settingsPageText.includes('v1.4.0') && settingsPageText.includes('开发者 Zaaaki'));
+  check('settings shows version 1.5.0 and developer Zaaaki', settingsPageText.includes('v1.5.0') && settingsPageText.includes('开发者 Zaaaki'));
+  const appearanceSection = page.locator('.settings-section', { hasText: '外观' });
+  check('settings exposes the theme switch', (await appearanceSection.innerText()).includes('跟随系统') && (await appearanceSection.innerText()).includes('深色'));
+  await appearanceSection.locator('button', { hasText: '深色' }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark', undefined, { timeout: 10_000 });
+  check('dark theme applies to the document', (await page.evaluate(() => document.documentElement.dataset.theme)) === 'dark');
+  await page.locator('.sidebar .nav-item', { hasText: '账户总览' }).click();
+  await page.waitForSelector('.hub');
+  await page.waitForTimeout(300);
+  await shot(page, '28-overview-dark.png');
+  await page.locator('.sidebar .nav-item', { hasText: '设置' }).click();
+  await page.waitForSelector('.settings-section');
+  await page.locator('.settings-section', { hasText: '外观' }).locator('button', { hasText: '跟随系统' }).click();
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'light', undefined, { timeout: 10_000 });
+  check('theme follows the system again', (await page.evaluate(() => document.documentElement.dataset.theme)) === 'light');
   check(
     'settings shows diagnostics section',
     settingsPageText.includes('诊断与报错') &&
@@ -963,15 +969,12 @@ try {
   // 17. Home cloud card: connected account info, folder scan and one-click sync
   await page.locator('.sidebar .nav-item', { hasText: '账户总览' }).click();
   await page.waitForSelector('.overview-table');
-  await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('已连接 · vaultdemo'), undefined, { timeout: 10_000 });
-  const homeCloud = await page.locator('.cloud-card').innerText();
-  check(
-    'home shows connected Lanzou account with UID, folder and backup count',
-    homeCloud.includes('蓝奏云备份') && homeCloud.includes('已连接 · vaultdemo') && homeCloud.includes('UID 12345') && homeCloud.includes('CodexVault') && homeCloud.includes('2 份备份')
-  );
+  await page.waitForFunction(() => document.querySelector('.hub-tile--cloud')?.textContent?.includes('已连接 · vaultdemo'), undefined, { timeout: 10_000 });
+  const homeCloud = await page.locator('.hub-tile--cloud').innerText();
+  check('home cloud tile shows connected Lanzou account and backup count', homeCloud.includes('云同步') && homeCloud.includes('已连接 · vaultdemo') && homeCloud.includes('2 份备份'));
   await page.waitForTimeout(200);
   await shot(page, '22-home-cloud.png');
-  await page.locator('.cloud-card button', { hasText: '立即同步' }).click();
+  await page.locator('.hub-tile--cloud button', { hasText: '立即同步' }).click();
   await page.locator('.toast--success', { hasText: '已同步到蓝奏云' }).waitFor({ timeout: 45_000 });
   check(
     'backup pre-check and post-check pass and are reported',
@@ -982,7 +985,7 @@ try {
     'home quick sync uploads a third archive with the saved session',
     mockLanzou.files.length === 3 && mockLanzou.counts.upload === 3 && mockLanzou.counts.login === 1 && mockLanzou.counts.profile >= 2
   );
-  await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('3 份备份'), undefined, { timeout: 10_000 });
+  await page.waitForFunction(() => document.querySelector('.hub-tile--cloud')?.textContent?.includes('3 份备份'), undefined, { timeout: 10_000 });
 
   // 17b. Two-device merge: local removed an account, next upload merges the cloud copy back in (dedupe + union)
   await page.locator('.overview-row', { hasText: '登录号' }).locator('button', { hasText: '详情' }).click();
@@ -995,8 +998,8 @@ try {
   await dismissToasts(page);
   await page.locator('.sidebar .nav-item', { hasText: '账户总览' }).click();
   await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 4, undefined, { timeout: 10_000 });
-  await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('已连接'), undefined, { timeout: 10_000 });
-  await page.locator('.cloud-card button', { hasText: '立即同步' }).click();
+  await page.waitForFunction(() => document.querySelector('.hub-tile--cloud')?.textContent?.includes('已连接'), undefined, { timeout: 10_000 });
+  await page.locator('.hub-tile--cloud button', { hasText: '立即同步' }).click();
   await page.locator('.toast--success', { hasText: '已同步到蓝奏云' }).waitFor({ timeout: 60_000 });
   const mergeToast = (await page.locator('.toast--success', { hasText: '已同步到蓝奏云' }).innerText()).replace(/\s+/g, ' ');
   check(
@@ -1011,8 +1014,8 @@ try {
   await dismissToasts(page);
   await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 5, undefined, { timeout: 15_000 });
   check('cloud sync imports the account missing locally', (await page.locator('.overview-row').count()) === 5);
-  await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('4 份备份'), undefined, { timeout: 10_000 });
-  await page.locator('.cloud-card button', { hasText: '云端恢复' }).click();
+  await page.waitForFunction(() => document.querySelector('.hub-tile--cloud')?.textContent?.includes('4 份备份'), undefined, { timeout: 10_000 });
+  await page.locator('.hub-tile--cloud button', { hasText: '云端恢复' }).click();
   await page.waitForSelector('#cloud-modal-title');
   await page.locator('.modal--small button[type="submit"]').click();
   const mergeRestoreOutcome = await Promise.race([
@@ -1035,7 +1038,7 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 5, undefined, { timeout: 15_000 });
 
   // 17c. Real-time cloud credentials viewer: delete from cloud, choosing whether to keep the local account
-  await page.locator('.cloud-card button', { hasText: '云端凭证' }).click();
+  await page.locator('.hub-tile--cloud button', { hasText: '云端凭证' }).click();
   await page.waitForSelector('#cloud-accounts-title');
   await page.waitForFunction(() => document.querySelectorAll('.modal--cloud-accounts .cloud-account').length === 5, undefined, { timeout: 30_000 });
   const cloudListText = (await page.locator('.modal--cloud-accounts').innerText()).replace(/\s+/g, ' ');
@@ -1075,11 +1078,11 @@ try {
   await page.waitForSelector('#cloud-accounts-title', { state: 'detached', timeout: 10_000 });
 
   // 17d. Fresh Lanzou login can pull the cloud backup directly instead of only backing up.
-  await page.locator('.cloud-card button', { hasText: '断开' }).click();
-  await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('未连接'), undefined, { timeout: 15_000 });
+  await page.locator('.hub-tile--cloud button', { hasText: '断开' }).click();
+  await page.waitForFunction(() => document.querySelector('.hub-tile--cloud')?.textContent?.includes('未连接'), undefined, { timeout: 15_000 });
   await dismissToasts(page);
-  check('disconnected home card offers login-and-pull entry', (await page.locator('.cloud-card button', { hasText: '登录并拉取' }).count()) === 1);
-  await page.locator('.cloud-card button', { hasText: '登录并拉取' }).click();
+  check('disconnected home card offers login-and-pull entry', (await page.locator('.hub-tile--cloud button', { hasText: '登录并拉取' }).count()) === 1);
+  await page.locator('.hub-tile--cloud button', { hasText: '登录并拉取' }).click();
   await page.waitForSelector('#cloud-modal-title');
   const pullModal = page.locator('.modal--cloud');
   check(
@@ -1105,7 +1108,7 @@ try {
   await page.waitForSelector('#cloud-modal-title', { state: 'detached', timeout: 15_000 });
   await closeReport(page, ['更新 3 个账户']);
   await dismissToasts(page);
-  await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('已连接 · vaultdemo'), undefined, { timeout: 15_000 });
+  await page.waitForFunction(() => document.querySelector('.hub-tile--cloud')?.textContent?.includes('已连接 · vaultdemo'), undefined, { timeout: 15_000 });
   check(
     'fresh login pulls the existing cloud backup without uploading a new one',
     mockLanzou.counts.login === pullLoginCountBefore + 1 && mockLanzou.files.length === 1 && mockLanzou.counts.upload === 6
@@ -1113,16 +1116,16 @@ try {
 
   // 18. Panel one-click controls: open then close the real Codex desktop app
   const openToast = page.locator('.toast--success', { hasText: '已打开 Codex' }).waitFor({ timeout: 35_000 });
-  await page.locator('.system-bar button', { hasText: '打开 Codex' }).click();
+  await page.locator('.hub button', { hasText: '打开 Codex' }).click();
   await openToast;
-  await page.waitForFunction(() => document.querySelector('.system-bar__detail')?.textContent?.includes('运行中'), undefined, { timeout: 15_000 });
-  check('panel open control launches the Codex desktop app', (await page.locator('.system-bar__detail').innerText()).includes('运行中'));
+  await page.waitForFunction(() => document.querySelector('.hub-tile--codex .hub-tile__value')?.textContent?.includes('运行中'), undefined, { timeout: 15_000 });
+  check('panel open control launches the Codex desktop app', (await page.locator('.hub-tile--codex .hub-tile__value').innerText()).includes('运行中'));
   await dismissToasts(page);
   const closeToast = page.locator('.toast--success', { hasText: '已关闭 Codex' }).waitFor({ timeout: 35_000 });
-  await page.locator('.system-bar button', { hasText: '关闭 Codex' }).click();
+  await page.locator('.hub button', { hasText: '关闭 Codex' }).click();
   await closeToast;
-  await page.waitForFunction(() => document.querySelector('.system-bar__detail')?.textContent?.trim() === '未运行', undefined, { timeout: 15_000 });
-  check('panel close control stops the Codex desktop app', (await page.locator('.system-bar__detail').innerText()).trim() === '未运行');
+  await page.waitForFunction(() => document.querySelector('.hub-tile--codex .hub-tile__value')?.textContent?.includes('未运行'), undefined, { timeout: 15_000 });
+  check('panel close control stops the Codex desktop app', (await page.locator('.hub-tile--codex .hub-tile__value').innerText()).includes('未运行'));
   await dismissToasts(page);
 
   const memory = await electronApp.evaluate(({ app }) => {
