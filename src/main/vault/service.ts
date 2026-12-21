@@ -7,6 +7,7 @@ import type {
   AuthMode,
   AutoSwitchOutcome,
   CodexAppControlResult,
+  CodexNetworkRepairResult,
   LocalCandidate,
   LoginSecret,
   QuotaSnapshot,
@@ -62,6 +63,7 @@ import {
   type ProcessLaunchResult
 } from './process-detect';
 import { assertBackupPassphrase, decryptBackupAsync, encryptBackupAsync, type BackupAccount, type BackupPayload } from './backup';
+import { checkTcpReachable, proxyHostLabel, resolveCodexLaunchConfig, type CodexLaunchConfig } from './codex-proxy';
 import { buildResumePrompt, readTaskCheckpoint } from './thread-inspector';
 import { generateTotp } from './totp';
 import { OpenAIClient, OpenAIRequestError, type AuthTokens, type TokenRefreshResult } from './openai-client';
@@ -90,6 +92,7 @@ export interface VaultServiceOptions {
   detectProcesses?: () => Promise<ProcessDetection>;
   closeProcesses?: (processes: DetectedProcess[]) => Promise<ProcessCloseResult>;
   launchCodex?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
+  resolveCodexProxy?: () => Promise<CodexLaunchConfig>;
   onChange?: (snapshot: VaultSnapshot) => void;
   onRefreshComplete?: (snapshot: VaultSnapshot, trigger: RefreshTrigger) => void;
   onSwitchProgress?: (event: SwitchProgressEvent) => void;
@@ -147,6 +150,12 @@ function parseIsoOrUndefined(value?: string): string | undefined {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined;
 }
 
+function isoMs(value?: string): number {
+  if (!value) return 0;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -168,6 +177,7 @@ export class VaultService {
   private readonly processDetector?: () => Promise<ProcessDetection>;
   private readonly processCloser?: (processes: DetectedProcess[]) => Promise<ProcessCloseResult>;
   private readonly codexLauncher?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
+  private readonly resolveCodexProxy: () => Promise<CodexLaunchConfig>;
   private readonly onChange?: (snapshot: VaultSnapshot) => void;
   private readonly onRefreshComplete?: (snapshot: VaultSnapshot, trigger: RefreshTrigger) => void;
   private readonly onSwitchProgress?: (event: SwitchProgressEvent) => void;
@@ -189,6 +199,9 @@ export class VaultService {
     this.processDetector = options.detectProcesses;
     this.processCloser = options.closeProcesses;
     this.codexLauncher = options.launchCodex;
+    this.resolveCodexProxy =
+      options.resolveCodexProxy ??
+      (() => resolveCodexLaunchConfig({ env: this.env, platform: this.platform as NodeJS.Platform }));
     this.onChange = options.onChange;
     this.onRefreshComplete = options.onRefreshComplete;
     this.onSwitchProgress = options.onSwitchProgress;
@@ -496,6 +509,77 @@ export class VaultService {
   }
 
   /** Restores accounts from an encrypted backup, merging by id / account id / email and refreshing OAuth tokens. */
+  private findExistingForBackupEntry(accounts: StoredAccount[], entry: BackupAccount): StoredAccount | undefined {
+    const entryEmail = entry.email?.toLowerCase();
+    const entryAccountId = entry.accountId?.toLowerCase();
+    return (
+      accounts.find((account) => account.id === entry.id) ??
+      (entryAccountId
+        ? accounts.find((account) => account.authMode === 'oauth' && account.accountId?.toLowerCase() === entryAccountId)
+        : undefined) ??
+      (entryEmail
+        ? accounts.find((account) => account.authMode === entry.authMode && account.email?.toLowerCase() === entryEmail)
+        : undefined)
+    );
+  }
+
+  private buildAccountFromBackupEntry(
+    entry: BackupAccount,
+    existing: StoredAccount | undefined,
+    accounts: StoredAccount[],
+    nowIso: string
+  ): { record: StoredAccount; summary: RestoreAccountSummary } {
+    const usedSpaces = new Set(
+      accounts.filter((account) => account.id !== existing?.id).map((account) => account.spaceId).filter(Boolean) as string[]
+    );
+    const idTaken = accounts.some((account) => account.id === entry.id && account.id !== existing?.id);
+    const spaceId = existing?.spaceId ?? (entry.spaceId && !usedSpaces.has(entry.spaceId) ? entry.spaceId : undefined);
+    // Keep locally stored login material when an older cloud/backup entry for the same account has tokens only.
+    let restoreSecret = entry.secret;
+    if (existing && !entry.secret.login) {
+      try {
+        const localSecret = this.store.decryptSecret(existing);
+        if (localSecret.login) restoreSecret = { ...entry.secret, login: localSecret.login };
+      } catch {
+        // Existing secret unavailable; restore the entry as-is.
+      }
+    }
+    const record: StoredAccount = {
+      id: existing?.id ?? (idTaken ? randomUUID() : entry.id),
+      ...(spaceId ? { spaceId } : {}),
+      label: entry.label,
+      note: entry.note,
+      source: entry.source,
+      authMode: entry.authMode,
+      createdAt: existing?.createdAt ?? entry.createdAt,
+      updatedAt: nowIso,
+      tokenHint: entry.tokenHint,
+      hasRefreshToken: entry.hasRefreshToken || !!restoreSecret.refreshToken,
+      secretCipher: this.store.encryptSecret(restoreSecret),
+      status: entry.status
+    };
+    for (const key of ['sourcePath', 'email', 'name', 'accountId', 'planType', 'userId', 'tokenExpiresAt', 'lastRefreshedAt', 'lastSyncedAt'] as const) {
+      if (entry[key]) (record as unknown as Record<string, unknown>)[key] = entry[key];
+    }
+    if (entry.statusCode) record.statusCode = entry.statusCode;
+    if (entry.statusMessage) record.statusMessage = entry.statusMessage;
+    if (entry.quota) record.quota = entry.quota;
+    if (entry.subscription) record.subscription = entry.subscription;
+    if (entry.resetCredits) record.resetCredits = entry.resetCredits;
+    if (restoreSecret.login) record.loginEnabled = true;
+    if (restoreSecret.login?.totpSecret) record.totpEnabled = true;
+    const summary: RestoreAccountSummary = {
+      id: record.id,
+      label: record.label?.trim() || record.name?.trim() || entry.email || record.id,
+      authMode: entry.authMode,
+      hasLogin: Boolean(restoreSecret.login),
+      hasTotp: Boolean(restoreSecret.login?.totpSecret),
+      hasRefreshToken: Boolean(restoreSecret.refreshToken)
+    };
+    if (entry.email) summary.email = entry.email;
+    return { record, summary };
+  }
+
   async restoreBackup(
     passphrase: string,
     text: string
@@ -517,66 +601,10 @@ export class VaultService {
     const nowIso = this.now().toISOString();
     for (const entry of payload.accounts) {
       const accounts = this.store.listAccounts();
-      const entryEmail = entry.email?.toLowerCase();
-      const entryAccountId = entry.accountId?.toLowerCase();
-      const existing =
-        accounts.find((account) => account.id === entry.id) ??
-        (entryAccountId
-          ? accounts.find((account) => account.authMode === 'oauth' && account.accountId?.toLowerCase() === entryAccountId)
-          : undefined) ??
-        (entryEmail
-          ? accounts.find((account) => account.authMode === entry.authMode && account.email?.toLowerCase() === entryEmail)
-          : undefined);
-      const usedSpaces = new Set(
-        accounts.filter((account) => account.id !== existing?.id).map((account) => account.spaceId).filter(Boolean) as string[]
-      );
-      const idTaken = accounts.some((account) => account.id === entry.id && account.id !== existing?.id);
-      const spaceId = existing?.spaceId ?? (entry.spaceId && !usedSpaces.has(entry.spaceId) ? entry.spaceId : undefined);
-      // Keep locally stored login material when an older cloud/backup entry for the same account has tokens only.
-      let restoreSecret = entry.secret;
-      if (existing && !entry.secret.login) {
-        try {
-          const localSecret = this.store.decryptSecret(existing);
-          if (localSecret.login) restoreSecret = { ...entry.secret, login: localSecret.login };
-        } catch {
-          // Existing secret unavailable; restore the entry as-is.
-        }
-      }
-      const record: StoredAccount = {
-        id: existing?.id ?? (idTaken ? randomUUID() : entry.id),
-        ...(spaceId ? { spaceId } : {}),
-        label: entry.label,
-        note: entry.note,
-        source: entry.source,
-        authMode: entry.authMode,
-        createdAt: existing?.createdAt ?? entry.createdAt,
-        updatedAt: nowIso,
-        tokenHint: entry.tokenHint,
-        hasRefreshToken: entry.hasRefreshToken || !!restoreSecret.refreshToken,
-        secretCipher: this.store.encryptSecret(restoreSecret),
-        status: entry.status
-      };
-      for (const key of ['sourcePath', 'email', 'name', 'accountId', 'planType', 'userId', 'tokenExpiresAt', 'lastRefreshedAt', 'lastSyncedAt'] as const) {
-        if (entry[key]) (record as unknown as Record<string, unknown>)[key] = entry[key];
-      }
-      if (entry.statusCode) record.statusCode = entry.statusCode;
-      if (entry.statusMessage) record.statusMessage = entry.statusMessage;
-      if (entry.quota) record.quota = entry.quota;
-      if (entry.subscription) record.subscription = entry.subscription;
-      if (entry.resetCredits) record.resetCredits = entry.resetCredits;
-      if (restoreSecret.login) record.loginEnabled = true;
-      if (restoreSecret.login?.totpSecret) record.totpEnabled = true;
+      const existing = this.findExistingForBackupEntry(accounts, entry);
+      const { record, summary } = this.buildAccountFromBackupEntry(entry, existing, accounts, nowIso);
       await this.store.saveAccount(record);
       touchedIds.push(record.id);
-      const summary: RestoreAccountSummary = {
-        id: record.id,
-        label: record.label?.trim() || record.name?.trim() || entry.email || record.id,
-        authMode: entry.authMode,
-        hasLogin: Boolean(restoreSecret.login),
-        hasTotp: Boolean(restoreSecret.login?.totpSecret),
-        hasRefreshToken: Boolean(restoreSecret.refreshToken)
-      };
-      if (entry.email) summary.email = entry.email;
       if (existing) {
         updatedCount += 1;
         updatedAccounts.push(summary);
@@ -590,6 +618,90 @@ export class VaultService {
       if (account && account.authMode === 'oauth') await this.refreshOne(id, { forceSubscription: true });
     }
     if (payload.settings) await this.store.updateSettings(payload.settings);
+    await this.reconcileActiveFromLocal();
+    const snapshot = this.emit();
+    return { snapshot, importedCount, updatedCount, addedAccounts, updatedAccounts };
+  }
+
+  /**
+   * Applies a cloud backup payload to the local vault after a cloud sync: cloud-only accounts are imported and
+   * accounts whose cloud credential is strictly newer replace the local copy. Local labels/notes, settings and
+   * unchanged accounts stay untouched; no network refresh is performed here.
+   */
+  async mergeCloudAccounts(payload: BackupPayload): Promise<{
+    snapshot: VaultSnapshot;
+    importedCount: number;
+    updatedCount: number;
+    addedAccounts: RestoreAccountSummary[];
+    updatedAccounts: RestoreAccountSummary[];
+  }> {
+    let importedCount = 0;
+    let updatedCount = 0;
+    const addedAccounts: RestoreAccountSummary[] = [];
+    const updatedAccounts: RestoreAccountSummary[] = [];
+    const nowIso = this.now().toISOString();
+    for (const entry of payload.accounts) {
+      const accounts = this.store.listAccounts();
+      const existing = this.findExistingForBackupEntry(accounts, entry);
+      if (!existing) {
+        const { record, summary } = this.buildAccountFromBackupEntry(entry, undefined, accounts, nowIso);
+        await this.store.saveAccount(record);
+        importedCount += 1;
+        addedAccounts.push(summary);
+        continue;
+      }
+      const entryFresh = Math.max(
+        isoMs(entry.lastRefreshedAt),
+        isoMs(entry.tokenExpiresAt),
+        isoMs(entry.updatedAt),
+        isoMs(entry.createdAt)
+      );
+      const localFresh = Math.max(
+        isoMs(existing.lastRefreshedAt),
+        isoMs(existing.tokenExpiresAt),
+        isoMs(existing.updatedAt),
+        isoMs(existing.createdAt)
+      );
+      if (entryFresh > localFresh) {
+        const { record, summary } = this.buildAccountFromBackupEntry(entry, existing, accounts, nowIso);
+        await this.store.saveAccount(record);
+        updatedCount += 1;
+        updatedAccounts.push(summary);
+        continue;
+      }
+      // Older cloud entries still contribute missing login material (mirrors mergeBackupAccount).
+      if (!entry.secret.login) continue;
+      let localSecret: SecretPayload;
+      try {
+        localSecret = this.store.decryptSecret(existing);
+      } catch {
+        continue;
+      }
+      if (localSecret.login) continue;
+      const mergedSecret: SecretPayload = { ...localSecret, login: entry.secret.login };
+      const next: StoredAccount = {
+        ...existing,
+        secretCipher: this.store.encryptSecret(mergedSecret),
+        loginEnabled: true,
+        updatedAt: nowIso
+      };
+      if (mergedSecret.login?.totpSecret) next.totpEnabled = true;
+      await this.store.saveAccount(next);
+      updatedCount += 1;
+      const summary: RestoreAccountSummary = {
+        id: existing.id,
+        label: existing.label?.trim() || existing.name?.trim() || existing.email || existing.id,
+        authMode: existing.authMode,
+        hasLogin: true,
+        hasTotp: Boolean(mergedSecret.login?.totpSecret),
+        hasRefreshToken: Boolean(mergedSecret.refreshToken)
+      };
+      if (existing.email) summary.email = existing.email;
+      updatedAccounts.push(summary);
+    }
+    if (importedCount === 0 && updatedCount === 0) {
+      return { snapshot: this.getSnapshot(), importedCount, updatedCount, addedAccounts, updatedAccounts };
+    }
     await this.reconcileActiveFromLocal();
     const snapshot = this.emit();
     return { snapshot, importedCount, updatedCount, addedAccounts, updatedAccounts };
@@ -873,6 +985,20 @@ export class VaultService {
     return { detection: { ...raw, running: raw.running || processes.length > 0, processes }, processes };
   }
 
+  /** Launches Codex with the system proxy environment so its durable WebSocket can reach the cloud backend. */
+  private async launchCodexDefault(preferredPath?: string): Promise<ProcessLaunchResult> {
+    let config: CodexLaunchConfig | undefined;
+    try {
+      config = await this.resolveCodexProxy();
+    } catch {
+      config = undefined;
+    }
+    return launchCodexApp(preferredPath, {
+      env: this.env,
+      ...(config?.applied && config.proxyUrl ? { childEnv: config.env } : {})
+    });
+  }
+
   /** One-click open for the Codex desktop app from the overview panel. */
   async openCodexApp(): Promise<CodexAppControlResult> {
     const { detection } = await this.detectCodexProcessState();
@@ -890,7 +1016,7 @@ export class VaultService {
       };
       return result;
     }
-    const launch = await (this.codexLauncher ?? ((path?: string) => launchCodexApp(path)))(undefined).catch(
+    const launch = await (this.codexLauncher ?? ((path?: string) => this.launchCodexDefault(path)))(undefined).catch(
       (err: unknown): ProcessLaunchResult => ({ launched: false, error: err instanceof Error ? err.message : '打开失败' })
     );
     if (!launch.launched) throw new VaultValidationError(launch.error ?? '未能打开 Codex。');
@@ -946,6 +1072,63 @@ export class VaultService {
       message: failed > 0 ? 'Codex 未能完全关闭' : '已关闭 Codex',
       snapshot
     };
+    return result;
+  }
+
+  /**
+   * Applies the detected system proxy to Codex: restarts running Codex (or launches it) with
+   * HTTPS_PROXY / NODE_USE_ENV_PROXY so its durable WebSocket no longer connects directly and reconnects in a loop.
+   */
+  async repairCodexNetwork(): Promise<CodexNetworkRepairResult> {
+    if (this.switching) throw new VaultValidationError('正在切换账户，请稍候。');
+    let config: CodexLaunchConfig;
+    try {
+      config = await this.resolveCodexProxy();
+    } catch {
+      config = { env: { ...this.env }, applied: false };
+    }
+    if (!config.applied || !config.proxyUrl) {
+      throw new VaultValidationError('未检测到可用的系统 HTTP 代理。请先启动 VPN/代理（系统代理或 HTTPS_PROXY）后重试。');
+    }
+    const { detection, processes } = await this.detectCodexProcessState();
+    const wasRunning = detection.running && processes.length > 0;
+    let preferredPath: string | undefined;
+    if (wasRunning) {
+      const closeResult = await (
+        this.processCloser ?? ((list: DetectedProcess[]) => closeCodexProcesses(list, this.platform as NodeJS.Platform))
+      )(processes).catch((): ProcessCloseResult => ({ closed: 0, failed: processes.length, paths: [] }));
+      const remaining = await this.detectCodexProcessState();
+      if (remaining.detection.running) {
+        throw new VaultValidationError('Codex 正在运行且无法关闭，请手动退出 Codex 后重试。');
+      }
+      preferredPath =
+        closeResult.paths.find((item) => /[\\/]app[\\/](chatgpt|codex)\.exe$/i.test(item)) ?? closeResult.paths[0];
+    }
+    const launch = await (
+      this.codexLauncher ?? ((path?: string) => launchCodexApp(path, { env: this.env, childEnv: config.env }))
+    )(preferredPath).catch(
+      (err: unknown): ProcessLaunchResult => ({ launched: false, error: err instanceof Error ? err.message : '打开失败' })
+    );
+    if (!launch.launched) throw new VaultValidationError(launch.error ?? '未能启动 Codex。');
+    await delay(500);
+    const runtime = await this.detectRuntime();
+    this.runtimeCache = runtime;
+    const snapshot = this.emit();
+    const reachable = await checkTcpReachable(config.proxyUrl, 900).catch(() => false);
+    const host = proxyHostLabel(config.proxyUrl);
+    const action = wasRunning ? '重启' : '打开';
+    const message = reachable
+      ? '已应用系统代理 ' + host + ' 并' + action + ' Codex'
+      : '已应用系统代理 ' + host + ' 并' + action + ' Codex（代理当前未启动，启动后 Codex 将自动恢复连接）';
+    const result: CodexNetworkRepairResult = {
+      wasRunning,
+      launched: true,
+      envApplied: launch.envApplied === true,
+      message,
+      snapshot
+    };
+    result.proxyUrl = config.proxyUrl;
+    if (config.proxySource) result.proxySource = config.proxySource;
     return result;
   }
 
@@ -1190,7 +1373,7 @@ export class VaultService {
       if (processWasRunning) {
         emitProgress('relaunch', 'running', '重新打开 Codex');
         const preferredPath = closeResult.paths[0];
-        const launch = await (this.codexLauncher ?? ((path?: string) => launchCodexApp(path)))(preferredPath).catch(
+        const launch = await (this.codexLauncher ?? ((path?: string) => this.launchCodexDefault(path)))(preferredPath).catch(
           (err: unknown): ProcessLaunchResult => ({ launched: false, error: err instanceof Error ? err.message : '打开失败' })
         );
         if (launch.launched) {
@@ -1355,7 +1538,7 @@ export class VaultService {
   private pickBackupAccount(accounts: VaultSnapshot['accounts'], excludeId: string, threshold: number): VaultSnapshot['accounts'][number] | undefined {
     const scored: Array<{ account: VaultSnapshot['accounts'][number]; score: number }> = [];
     for (const account of accounts) {
-      if (account.id === excludeId || account.authMode !== 'oauth' || account.status !== 'ok' || !account.quota) continue;
+      if (account.id === excludeId || account.authMode !== 'oauth' || account.needsRelogin || account.status !== 'ok' || !account.quota) continue;
       const min = this.lowestCoreRemaining(account.quota);
       if (min === null || account.quota.limitReached) continue;
       const windows = [account.quota.primary, account.quota.secondary].filter(Boolean) as QuotaWindow[];
@@ -1377,19 +1560,29 @@ export class VaultService {
     const activeId = snapshot.activeAccountId;
     if (!activeId) return { switched: false, reason: 'no-active' };
     const current = snapshot.accounts.find((account) => account.id === activeId);
-    if (!current || current.authMode !== 'oauth' || current.status !== 'ok' || !current.quota) return undefined;
+    if (!current || current.authMode !== 'oauth') return undefined;
     const threshold = settings.autoSwitchThreshold;
-    const windows = [current.quota.primary, current.quota.secondary].filter(Boolean) as QuotaWindow[];
-    const lowWindows = windows.filter(
-      (window) => window.limitReached || window.usedPercent >= 100 || window.remainingPercent <= threshold
-    );
-    if (!lowWindows.length && !current.quota.limitReached) {
-      this.lastAutoSwitch = undefined;
-      return { switched: false, reason: 'not-low' };
+    // An invalid / re-login-required active account is always switched away from when a healthy backup exists,
+    // independent of its (possibly cached) quota.
+    const invalidCurrent = current.needsRelogin === true;
+    let lowWindows: QuotaWindow[] = [];
+    let signature: string;
+    if (invalidCurrent) {
+      signature = activeId + ':reauth';
+    } else {
+      if (current.status !== 'ok' || !current.quota) return undefined;
+      const windows = [current.quota.primary, current.quota.secondary].filter(Boolean) as QuotaWindow[];
+      lowWindows = windows.filter(
+        (window) => window.limitReached || window.usedPercent >= 100 || window.remainingPercent <= threshold
+      );
+      if (!lowWindows.length && !current.quota.limitReached) {
+        this.lastAutoSwitch = undefined;
+        return { switched: false, reason: 'not-low' };
+      }
+      signature =
+        activeId + ':' + lowWindows.map((window) => window.kind + ':' + window.remainingPercent + ':' + (window.resetsAt ?? '')).join('|');
     }
     const nowMs = this.now().getTime();
-    const signature =
-      activeId + ':' + lowWindows.map((window) => window.kind + ':' + window.remainingPercent + ':' + (window.resetsAt ?? '')).join('|');
     if (
       this.lastAutoSwitch &&
       this.lastAutoSwitch.fromId === activeId &&
@@ -1401,15 +1594,17 @@ export class VaultService {
     const backup = this.pickBackupAccount(snapshot.accounts, activeId, threshold);
     if (!backup) {
       const lowWindow = lowWindows[0];
+      const detail = invalidCurrent
+        ? '当前账户需要重新登录，且没有满足条件的备用账户。'
+        : '当前账户额度偏低（' +
+          (lowWindow ? lowWindow.label + ' ' + Math.round(lowWindow.remainingPercent) + '%' : '额度已耗尽') +
+          '），没有满足条件的备用账户。';
       const outcome: AutoSwitchOutcome = {
         switched: false,
         reason: 'no-backup',
         fromId: activeId,
         fromName: this.accountLabel(current),
-        detail:
-          '当前账户额度偏低（' +
-          (lowWindow ? lowWindow.label + ' ' + Math.round(lowWindow.remainingPercent) + '%' : '额度已耗尽') +
-          '），没有满足条件的备用账户。'
+        detail
       };
       this.onAutoSwitch?.(outcome, snapshot);
       return outcome;
@@ -1424,7 +1619,9 @@ export class VaultService {
         fromName: this.accountLabel(current),
         toId: backup.id,
         toName: this.accountLabel(backup),
-        detail: '额度预警：已从 ' + this.accountLabel(current) + ' 自动切换到 ' + this.accountLabel(backup)
+        detail: invalidCurrent
+          ? '账户失效：' + this.accountLabel(current) + ' 需要重新登录，已自动切换到 ' + this.accountLabel(backup)
+          : '额度预警：已从 ' + this.accountLabel(current) + ' 自动切换到 ' + this.accountLabel(backup)
       };
       this.onAutoSwitch?.(outcome, result.snapshot);
       return outcome;

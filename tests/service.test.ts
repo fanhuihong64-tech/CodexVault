@@ -1,7 +1,9 @@
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { createServer, type Server } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { encryptBackupAsync, verifyBackupPayload } from '../src/main/vault/backup';
+import type { CodexLaunchConfig } from '../src/main/vault/codex-proxy';
 import { parseAuthJson } from '../src/main/vault/credential';
 import { OpenAIClient, type FetchLike } from '../src/main/vault/openai-client';
 import type { DetectedProcess, ProcessCloseResult, ProcessDetection, ProcessLaunchResult } from '../src/main/vault/process-detect';
@@ -46,6 +48,7 @@ async function setup(
     processes?: () => Promise<ProcessDetection>;
     onClose?: (processes: DetectedProcess[]) => Promise<ProcessCloseResult>;
     onLaunch?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
+    resolveCodexProxy?: () => Promise<CodexLaunchConfig>;
   } = {}
 ) {
   const root = await makeTempDir('codexvault-service-');
@@ -149,6 +152,7 @@ async function setup(
       if (options.onLaunch) return options.onLaunch(preferredPath);
       return { launched: true, path: preferredPath ?? 'C:\\Apps\\Codex.exe' };
     },
+    ...(options.resolveCodexProxy ? { resolveCodexProxy: options.resolveCodexProxy } : {}),
     onChange: (snapshot) => snapshots.push(snapshot.accounts.map((account) => account.id).join(',')),
     onRefreshComplete: (_snapshot, trigger) => refreshEvents.push(trigger),
     onSwitchProgress: (event) => progressEvents.push(event.stage + ':' + event.status),
@@ -336,6 +340,7 @@ describe('VaultService orchestration', () => {
     const account = result.snapshot.accounts[0];
     expect(account.status).toBe('reauth');
     expect(account.statusCode).toBe('auth');
+    expect(account.needsRelogin).toBe(true);
     expect(account.stale).toBe(true);
     expect(account.statusMessage).toContain('刷新令牌已失效');
     expect(account.quota?.primary?.remainingPercent).toBe(72);
@@ -360,6 +365,7 @@ describe('VaultService orchestration', () => {
     const account = result.snapshot.accounts[0];
     expect(account.status).toBe('error');
     expect(account.statusCode).toBe('network');
+    expect(account.needsRelogin).toBe(false);
     expect(account.statusMessage).toContain('无法连接 OpenAI');
     expect(account.stale).toBe(true);
     expect(account.quota?.secondary?.remainingPercent).toBe(54);
@@ -1339,6 +1345,200 @@ describe('VaultService orchestration', () => {
         existingAccountId: 'missing'
       })
     ).rejects.toBeInstanceOf(VaultValidationError);
+  });
+
+  it('auto-switches away from an active account that needs re-login when a healthy backup exists', async () => {
+    let mode: 'ok' | 'reauth' = 'ok';
+    const accountA = tokenBundle({ email: 'a@example.com', accountId: 'acct-aaa' });
+    const accountB = tokenBundle({ email: 'b@example.com', accountId: 'acct-bbb' });
+    const h = await setup({
+      usage: (token) => {
+        if (token === accountA.accessToken) {
+          return mode === 'ok' ? { status: 200, body: usagePayload() } : { status: 401, body: { error: 'expired' } };
+        }
+        return { status: 200, body: usagePayload({ primary: 20, secondary: 10 }) };
+      },
+      refresh: () => ({ status: 400, body: { error: 'invalid_grant', error_description: 'refresh token revoked' } })
+    });
+    await writeFile(join(h.codexHome, 'auth.json'), authJson(accountA), 'utf8');
+    await seedHistory(h.codexHome);
+    const scan = await h.service.scanLocal();
+    const addedA = await h.service.importLocal(scan.candidates.find((candidate) => candidate.status === 'new')!.id);
+    expect(addedA.refreshError).toBeUndefined();
+    const addedB = await h.service.addCredential({
+      kind: 'fields',
+      accessToken: accountB.accessToken,
+      refreshToken: accountB.refreshToken,
+      idToken: accountB.idToken,
+      accountId: accountB.accountId,
+      label: '健康备用'
+    });
+    expect(addedB.refreshError).toBeUndefined();
+    expect(h.service.getSnapshot().accounts.find((account) => account.id === addedB.accountId)?.needsRelogin).toBe(false);
+    await h.service.updateSettings({ autoSwitchOnLowQuota: true, autoSwitchThreshold: 15 });
+
+    mode = 'reauth';
+    const result = await h.service.refresh(undefined, { trigger: 'auto' });
+    const reloginAccount = result.snapshot.accounts.find((account) => account.id === addedA.accountId);
+    expect(reloginAccount?.status).toBe('reauth');
+    expect(reloginAccount?.needsRelogin).toBe(true);
+    expect(result.autoSwitch?.switched).toBe(true);
+    expect(result.autoSwitch?.toId).toBe(addedB.accountId);
+    expect(result.autoSwitch?.detail).toContain('需要重新登录');
+    expect(result.snapshot.activeAccountId).toBe(addedB.accountId);
+    const local = parseAuthJson(await readFile(join(h.codexHome, 'auth.json'), 'utf8'));
+    expect(local.ok && local.value.payload.accountId).toBe(accountB.accountId);
+  });
+
+  it('excludes accounts that need re-login from auto-switch backup candidates', async () => {
+    const accountA = tokenBundle({ email: 'a@example.com', accountId: 'acct-aaa' });
+    const accountB = tokenBundle({ email: 'b@example.com', accountId: 'acct-bbb' });
+    const h = await setup({
+      usage: (token) =>
+        token === accountA.accessToken
+          ? { status: 200, body: usagePayload({ primary: 92, secondary: 50 }) }
+          : { status: 200, body: usagePayload({ primary: 20, secondary: 10 }) }
+    });
+    await writeFile(join(h.codexHome, 'auth.json'), authJson(accountA), 'utf8');
+    await seedHistory(h.codexHome);
+    const scan = await h.service.scanLocal();
+    const addedA = await h.service.importLocal(scan.candidates.find((candidate) => candidate.status === 'new')!.id);
+    expect(addedA.refreshError).toBeUndefined();
+    const addedB = await h.service.addCredential({
+      kind: 'fields',
+      accessToken: accountB.accessToken,
+      refreshToken: accountB.refreshToken,
+      idToken: accountB.idToken,
+      accountId: accountB.accountId,
+      label: '失效备用'
+    });
+    expect(addedB.refreshError).toBeUndefined();
+    await h.store.updateAccount(addedB.accountId, { status: 'reauth', statusCode: 'auth', statusMessage: '刷新令牌已失效' });
+    await h.service.updateSettings({ autoSwitchOnLowQuota: true, autoSwitchThreshold: 15 });
+    const outcome = await h.service.enforceQuotaGuard('auto');
+    expect(outcome?.switched).toBe(false);
+    expect(outcome?.reason).toBe('no-backup');
+    expect(outcome?.detail).toContain('没有满足条件的备用账户');
+    const snapshot = h.service.getSnapshot();
+    expect(snapshot.accounts.find((account) => account.id === addedB.accountId)?.needsRelogin).toBe(true);
+    expect(snapshot.activeAccountId).toBe(addedA.accountId);
+  });
+
+  it('merges cloud-only and strictly newer accounts into the local vault without network calls', async () => {
+    const h = await setup();
+    const accountA = tokenBundle({ email: 'a@example.com', accountId: 'acct-aaa' });
+    const accountB = tokenBundle({ email: 'b@example.com', accountId: 'acct-bbb' });
+    const addedA = await h.service.addCredential({
+      kind: 'fields',
+      accessToken: accountA.accessToken,
+      refreshToken: accountA.refreshToken,
+      idToken: accountA.idToken,
+      accountId: accountA.accountId,
+      label: '账户 A'
+    });
+    expect(addedA.refreshError).toBeUndefined();
+    const addedB = await h.service.addCredential({
+      kind: 'fields',
+      accessToken: accountB.accessToken,
+      refreshToken: accountB.refreshToken,
+      idToken: accountB.idToken,
+      accountId: accountB.accountId,
+      label: '账户 B'
+    });
+    expect(addedB.refreshError).toBeUndefined();
+    const cloudPayload = h.service.buildBackupPayload();
+    expect(cloudPayload.accounts).toHaveLength(2);
+    await h.service.removeAccount(addedB.accountId);
+    expect(h.service.getSnapshot().accounts).toHaveLength(1);
+    const usageBefore = h.log.usageCalls;
+
+    const synced = await h.service.mergeCloudAccounts(cloudPayload);
+    expect(synced.importedCount).toBe(1);
+    expect(synced.updatedCount).toBe(0);
+    expect(synced.addedAccounts.map((item) => item.label)).toContain('账户 B');
+    expect(synced.snapshot.accounts.map((account) => account.label).sort()).toEqual(['账户 A', '账户 B']);
+    expect(h.log.usageCalls).toBe(usageBefore);
+
+    const again = await h.service.mergeCloudAccounts(cloudPayload);
+    expect(again.importedCount).toBe(0);
+    expect(again.updatedCount).toBe(0);
+
+    const newer = JSON.parse(JSON.stringify(cloudPayload)) as typeof cloudPayload;
+    const entryB = newer.accounts.find((entry) => entry.email === 'b@example.com')!;
+    entryB.lastRefreshedAt = new Date(NOW_MS + 2 * 60 * 60_000).toISOString();
+    entryB.updatedAt = entryB.lastRefreshedAt;
+    if (entryB.quota?.primary) {
+      entryB.quota.primary.remainingPercent = 33;
+      entryB.quota.primary.usedPercent = 67;
+    }
+    const updated = await h.service.mergeCloudAccounts(newer);
+    expect(updated.importedCount).toBe(0);
+    expect(updated.updatedCount).toBe(1);
+    const mergedB = updated.snapshot.accounts.find((account) => account.email === 'b@example.com');
+    expect(mergedB?.quota?.primary?.remainingPercent).toBe(33);
+    expect(h.log.usageCalls).toBe(usageBefore);
+  });
+
+  it('applies the detected system proxy and restarts running Codex through repairCodexNetwork', async () => {
+    const server: Server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('no port');
+    const proxyUrl = 'http://127.0.0.1:' + address.port;
+    try {
+      let running = true;
+      const h = await setup(
+        {},
+        {
+          processes: async () =>
+            running
+              ? { running: true, names: ['ChatGPT.exe'], processes: [{ name: 'ChatGPT.exe', pid: 4321 }] }
+              : { running: false, names: [] },
+          onClose: async () => {
+            running = false;
+            return { closed: 1, failed: 0, paths: ['C:\\Program Files\\WindowsApps\\OpenAI.Codex_1\\app\\ChatGPT.exe'] };
+          },
+          onLaunch: async () => ({
+            launched: true,
+            path: 'C:\\Program Files\\WindowsApps\\OpenAI.Codex_1\\app\\ChatGPT.exe',
+            method: 'exe',
+            envApplied: true
+          }),
+          resolveCodexProxy: async () => ({
+            env: { NODE_USE_ENV_PROXY: '1', HTTPS_PROXY: proxyUrl },
+            applied: true,
+            proxyUrl,
+            proxySource: 'windows'
+          })
+        }
+      );
+      const result = await h.service.repairCodexNetwork();
+      expect(result.wasRunning).toBe(true);
+      expect(result.launched).toBe(true);
+      expect(result.envApplied).toBe(true);
+      expect(result.proxyUrl).toBe(proxyUrl);
+      expect(result.proxySource).toBe('windows');
+      expect(result.message).toContain('已应用系统代理 127.0.0.1:' + address.port + ' 并重启 Codex');
+      expect(h.processLog.closeCalls).toHaveLength(1);
+      expect(h.processLog.launchCalls).toEqual(['C:\\Program Files\\WindowsApps\\OpenAI.Codex_1\\app\\ChatGPT.exe']);
+
+      running = false;
+      const launched = await h.service.repairCodexNetwork();
+      expect(launched.wasRunning).toBe(false);
+      expect(launched.message).toContain('并打开 Codex');
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('rejects network repair when no HTTP proxy is available', async () => {
+    const h = await setup(
+      {},
+      {
+        resolveCodexProxy: async () => ({ env: {}, applied: false })
+      }
+    );
+    await expect(h.service.repairCodexNetwork()).rejects.toThrow(/未检测到可用的系统 HTTP 代理/);
   });
 });
 

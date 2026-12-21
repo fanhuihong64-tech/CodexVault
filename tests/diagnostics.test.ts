@@ -62,7 +62,7 @@ describe('diagnostics & Codex error monitoring', () => {
     expect(scanned.errors[1].message).not.toContain('sk-abcdefghijklmnop');
 
     const missing = await scanCodexLogs({ LOCALAPPDATA: join(root, 'nope') });
-    expect(missing).toEqual({ available: false, errorCount: 0, errors: [] });
+    expect(missing).toEqual({ available: false, errorCount: 0, errors: [], reconnects: { count: 0, active: false } });
 
     const summary = await getDiagnosticsSummary(root, { LOCALAPPDATA: root });
     expect(summary.codexLogAvailable).toBe(true);
@@ -70,6 +70,58 @@ describe('diagnostics & Codex error monitoring', () => {
     expect(summary.codexErrors).toHaveLength(2);
     expect(summary.logFile).toContain('diagnostics.jsonl');
     expect(summary.codexErrors[0].detail).toContain('worker crashed');
+    expect(summary.codexReconnects).toEqual({ count: 0, active: false });
+  });
+
+  it('summarizes durable Codex reconnect loops and clears them with the diagnostics baseline', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codexvault-reconnect-'));
+    dirs.push(root);
+    const logDir = join(root, 'Codex', 'Logs', '2026', '12', '21');
+    await mkdir(logDir, { recursive: true });
+    const logFile = join(logDir, 'codex-desktop-reconnect.log');
+    await writeFile(
+      logFile,
+      [
+        '2026-12-21T02:00:00.000Z info [AppServerConnection] app_server_connection.state_changed cause=post_initialize_connection_state hostId=durable initialized=true next=connected previous=connecting',
+        '2026-12-21T02:00:05.000Z error [AppServerConnection] app_server_connection.websocket_error connectionId=2 errorCode=ECONNRESET hostKind=durable message="Client network socket disconnected before secure TLS connection was established" transport=websocket',
+        '2026-12-21T02:00:05.100Z warning [AppServerConnection] app_server_connection.connection_failed_before_ready hostId=durable errorMessage="Client network socket disconnected before secure TLS connection was established"',
+        '2026-12-21T02:00:05.200Z info [AppServerConnection] app_server_connection.reconnect_scheduled baseDelayMs=1000 delayMs=1348 hostId=durable reconnectAttempt=1',
+        '2026-12-21T02:00:10.000Z error [AppServerConnection] app_server_connection.websocket_error connectionId=3 errorCode=ECONNRESET hostKind=durable message="Client network socket disconnected before secure TLS connection was established" transport=websocket',
+        '2026-12-21T02:00:10.200Z info [AppServerConnection] app_server_connection.reconnect_scheduled baseDelayMs=2000 delayMs=3560 hostId=durable reconnectAttempt=2'
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const env = { LOCALAPPDATA: root };
+    const summary = await getDiagnosticsSummary(root, env);
+    expect(summary.codexErrorCount).toBe(2);
+    expect(summary.codexReconnects?.count).toBe(2);
+    expect(summary.codexReconnects?.active).toBe(true);
+    expect(summary.codexReconnects?.lastAt).toBe('2026-12-21T02:00:10.200Z');
+    expect(summary.codexReconnects?.lastMessage).toContain('Client network socket disconnected');
+    expect(summary.codexReconnects?.lastConnectedAt).toBe('2026-12-21T02:00:00.000Z');
+
+    // A later successful durable connection marks the loop as recovered while keeping the historical count.
+    await writeFile(
+      logFile,
+      '2026-12-21T02:00:30.000Z info [AppServerConnection] app_server_connection.state_changed cause=post_initialize_connection_state hostId=durable initialized=true next=connected previous=connecting\n',
+      { encoding: 'utf8', flag: 'a' }
+    );
+    const recovered = await getDiagnosticsSummary(root, env);
+    expect(recovered.codexReconnects?.count).toBe(2);
+    expect(recovered.codexReconnects?.active).toBe(false);
+
+    const cleared = await clearDiagnostics(root, env, new Date('2026-12-21T02:01:00.000Z'));
+    expect(cleared.codexReconnects).toEqual({ count: 0, active: false });
+    expect(cleared.codexErrorCount).toBe(0);
+
+    await writeFile(
+      logFile,
+      '2026-12-21T02:01:30.000Z info [AppServerConnection] app_server_connection.reconnect_scheduled hostId=durable reconnectAttempt=3\n',
+      { encoding: 'utf8', flag: 'a' }
+    );
+    const after = await getDiagnosticsSummary(root, env);
+    expect(after.codexReconnects?.count).toBe(1);
+    expect(after.codexReconnects?.active).toBe(true);
   });
 
   it('clears app diagnostics and acknowledges current Codex errors while still surfacing newer ones', async () => {

@@ -222,7 +222,7 @@ export type UiTone = 'ok' | 'warn' | 'danger' | 'neutral' | 'blue';
 
 export function accountStatusInfo(account: AccountView): { label: string; tone: UiTone } {
   if (account.authMode === 'api_key') return { label: 'API Key', tone: 'neutral' };
-  if (account.status === 'reauth') return { label: '需重新登录', tone: 'danger' };
+  if (account.needsRelogin) return { label: '需重新登录', tone: 'danger' };
   if (account.status === 'error') return { label: account.stale ? '同步异常 · 缓存' : '同步异常', tone: 'warn' };
   if (account.status === 'idle') return { label: '等待同步', tone: 'neutral' };
   if (account.lowQuota) return { label: '额度告急', tone: 'warn' };

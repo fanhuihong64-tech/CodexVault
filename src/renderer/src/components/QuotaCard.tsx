@@ -88,8 +88,8 @@ export function QuotaCard({ account, threshold, now, refreshing }: QuotaCardProp
     const title =
       account.authMode === 'api_key'
         ? 'API Key 不查询套餐额度'
-        : account.status === 'reauth'
-          ? '凭证已失效'
+        : account.needsRelogin
+          ? '凭证已失效，需要重新登录'
           : account.status === 'error'
             ? '额度同步失败'
             : '尚未获取额度';

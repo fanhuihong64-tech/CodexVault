@@ -19,6 +19,7 @@ export const IPC = {
   totpCode: 'vault:totp-code',
   exportBackup: 'vault:export-backup',
   importBackup: 'vault:import-backup',
+  backupPassphraseStatus: 'vault:backup-passphrase-status',
   cloudStatus: 'cloud:status',
   cloudBackup: 'cloud:backup',
   cloudRestore: 'cloud:restore',
@@ -32,9 +33,11 @@ export const IPC = {
   reportClientError: 'diagnostics:client-error',
   codexOpen: 'codex:open',
   codexClose: 'codex:close',
+  codexRepairNetwork: 'codex:repair-network',
   networkStatus: 'network:status',
   networkCheck: 'network:check',
   networkStatusEvent: 'network:updated',
+  codexNetworkEvent: 'codex:network-event',
   updateSettings: 'vault:update-settings',
   pickAuthFile: 'dialog:pick-auth-file',
   openExternal: 'shell:open-external',
@@ -51,7 +54,8 @@ export const DEFAULT_SETTINGS = {
   autoSwitchOnLowQuota: false,
   autoSwitchThreshold: 15,
   autoRenewTokens: true,
-  autoCheckSubscription: true
+  autoCheckSubscription: true,
+  autoRepairCodexNetwork: true
 } as const;
 
 export const USAGE_PAGE_URL = 'https://chatgpt.com/codex/settings/usage';

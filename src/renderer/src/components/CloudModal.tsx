@@ -16,6 +16,7 @@ export function CloudModal({ mode, status, onClose, onBackedUp, onRestored }: Cl
   const [username, setUsername] = useState(status?.username ?? '');
   const [password, setPassword] = useState('');
   const [passphrase, setPassphrase] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState('');
@@ -23,10 +24,15 @@ export function CloudModal({ mode, status, onClose, onBackedUp, onRestored }: Cl
   const busyRef = useRef(false);
   const cancelRequestedRef = useRef(false);
   const isBackup = activeMode === 'backup';
-  const reusable = Boolean(status?.connected && status?.hasPassphrase);
+  const connected = Boolean(status?.connected);
+  const hasSavedPassphrase = Boolean(status?.hasPassphrase);
+  const reusable = connected && hasSavedPassphrase;
+  // Once the cloud session and backup passphrase are remembered, restore/backup runs with zero password input.
+  const showConnectionFields = !connected || expanded;
+  const showPassphraseField = !hasSavedPassphrase || expanded;
   const primaryLabel = isBackup ? (reusable ? '立即备份' : '登录并备份') : reusable ? '从云端拉取' : '登录并拉取';
   const passphrasePlaceholder = status?.hasPassphrase
-    ? '留空沿用已保存密码'
+    ? '留空沿用已保存的备份密码'
     : isBackup
       ? '至少 8 位，用于加密备份'
       : '至少 8 位，用于解密云端备份';
@@ -63,9 +69,9 @@ export function CloudModal({ mode, status, onClose, onBackedUp, onRestored }: Cl
     setError(null);
     cancelRequestedRef.current = false;
     const input = {
-      ...(username.trim() ? { username: username.trim() } : {}),
-      ...(password ? { password } : {}),
-      ...(passphrase.trim() ? { passphrase: passphrase.trim() } : {})
+      ...(showConnectionFields && username.trim() ? { username: username.trim() } : {}),
+      ...(showConnectionFields && password ? { password } : {}),
+      ...(showPassphraseField && passphrase.trim() ? { passphrase: passphrase.trim() } : {})
     };
     busyRef.current = true;
     setBusy(true);
@@ -145,11 +151,11 @@ export function CloudModal({ mode, status, onClose, onBackedUp, onRestored }: Cl
             </button>
           </div>
 
-          {status?.connected && (
+          {connected && (
             <div className="cloud-modal__session">
               <span className="status-dot is-on" />
               <span>
-                已连接 · {status.username ?? '蓝奏云'} · {status.backupCount ?? 0} 份备份
+                已连接 · {status?.username ?? '蓝奏云'} · {status?.backupCount ?? 0} 份备份
               </span>
             </div>
           )}
@@ -161,55 +167,101 @@ export function CloudModal({ mode, status, onClose, onBackedUp, onRestored }: Cl
             </div>
           ) : (
             <>
-              <label className="field">
-                <div className="field__head">
-                  <span>蓝奏云账号</span>
+              {reusable && !expanded ? (
+                <div className="cloud-modal__saved">
+                  <span className="cloud-modal__saved-icon">
+                    <LockKeyhole size={15} />
+                  </span>
+                  <div>
+                    <strong>已保存登录会话与备份密码</strong>
+                    <p>{isBackup ? '点击「立即备份」直接加密上传，无需再次输入密码。' : '点击「从云端拉取」直接解密恢复，无需再次输入密码。'}</p>
+                  </div>
                 </div>
-                <input
-                  className="input"
-                  value={username}
-                  onChange={(event) => {
-                    setUsername(event.target.value);
-                    setError(null);
-                  }}
-                  placeholder="用户名 / 账号"
-                  autoComplete="off"
-                  spellCheck={false}
-                  data-autofocus
-                />
-              </label>
-              <label className="field">
-                <div className="field__head">
-                  <span>蓝奏云密码</span>
-                </div>
-                <input
-                  className="input"
-                  type="password"
-                  value={password}
-                  onChange={(event) => {
-                    setPassword(event.target.value);
-                    setError(null);
-                  }}
-                  placeholder={status?.connected ? '留空沿用已保存会话' : '蓝奏云登录密码'}
-                  autoComplete="off"
-                />
-              </label>
-              <label className="field">
-                <div className="field__head">
-                  <span>备份密码</span>
-                </div>
-                <input
-                  className="input"
-                  type="password"
-                  value={passphrase}
-                  onChange={(event) => {
-                    setPassphrase(event.target.value);
-                    setError(null);
-                  }}
-                  placeholder={passphrasePlaceholder}
-                  autoComplete="off"
-                />
-              </label>
+              ) : (
+                <>
+                  {!connected && hasSavedPassphrase && (
+                    <div className="cloud-modal__saved cloud-modal__saved--compact">
+                      <span className="cloud-modal__saved-icon">
+                        <LockKeyhole size={15} />
+                      </span>
+                      <div>
+                        <strong>已保存备份密码</strong>
+                        <p>登录蓝奏云后将自动沿用，恢复时无需再次输入备份密码。</p>
+                      </div>
+                    </div>
+                  )}
+                  {showConnectionFields && (
+                    <>
+                      <label className="field">
+                        <div className="field__head">
+                          <span>蓝奏云账号</span>
+                        </div>
+                        <input
+                          className="input"
+                          value={username}
+                          onChange={(event) => {
+                            setUsername(event.target.value);
+                            setError(null);
+                          }}
+                          placeholder="用户名 / 账号"
+                          autoComplete="off"
+                          spellCheck={false}
+                          data-autofocus
+                        />
+                      </label>
+                      <label className="field">
+                        <div className="field__head">
+                          <span>蓝奏云密码</span>
+                        </div>
+                        <input
+                          className="input"
+                          type="password"
+                          value={password}
+                          onChange={(event) => {
+                            setPassword(event.target.value);
+                            setError(null);
+                          }}
+                          placeholder={connected ? '留空沿用已保存会话' : '蓝奏云登录密码'}
+                          autoComplete="off"
+                        />
+                      </label>
+                    </>
+                  )}
+                  {showPassphraseField && (
+                    <label className="field">
+                      <div className="field__head">
+                        <span>备份密码</span>
+                      </div>
+                      <input
+                        className="input"
+                        type="password"
+                        value={passphrase}
+                        onChange={(event) => {
+                          setPassphrase(event.target.value);
+                          setError(null);
+                        }}
+                        placeholder={passphrasePlaceholder}
+                        autoComplete="off"
+                      />
+                    </label>
+                  )}
+                </>
+              )}
+              {(connected || hasSavedPassphrase) && (
+                <button
+                  type="button"
+                  className="cloud-modal__toggle"
+                  onClick={() => setExpanded((value) => !value)}
+                >
+                  {expanded
+                    ? '收起，沿用已保存的密码'
+                    : connected
+                      ? hasSavedPassphrase
+                        ? '更换账号或密码'
+                        : '更换账号'
+                      : '使用其他备份密码'}
+                </button>
+              )}
               {error && (
                 <div className="form-error" role="alert">
                   <AlertCircle size={15} />

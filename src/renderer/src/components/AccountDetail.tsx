@@ -109,13 +109,23 @@ export function AccountDetail({
           </div>
         </header>
 
-        {account.stale && (
+        {account.needsRelogin ? (
+          <div className="notice notice--danger">
+            <AlertTriangle size={16} />
+            <span><strong>需要重新登录。</strong>{account.statusMessage ?? '凭证已失效，已从自动切换候选中剔除；重新登录后自动恢复。'}</span>
+            {account.hasLoginSecret && (
+              <button className="btn btn--secondary btn--xs" onClick={onRelogin}>
+                重新登录
+              </button>
+            )}
+          </div>
+        ) : account.stale ? (
           <div className="notice notice--warn">
             <AlertTriangle size={16} />
             <span><strong>显示上次同步结果。</strong>{account.statusMessage ?? '凭证需要更新后才能获取最新数据。'}</span>
             <button className="btn btn--secondary btn--xs" onClick={onRefresh} disabled={refreshing}>重试</button>
           </div>
-        )}
+        ) : null}
         {!meta.encryptionAvailable && (
           <div className="notice notice--danger">
             <AlertTriangle size={16} />

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { AlertCircle, Download, LockKeyhole, RefreshCw, Upload, X } from 'lucide-react';
 import type { BackupExportResult, BackupImportResult } from '@shared/types';
 import { Modal } from './Modal';
@@ -15,7 +15,22 @@ export function BackupModal({ mode, onClose, onExported, onImported }: BackupMod
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [hasSavedPassphrase, setHasSavedPassphrase] = useState(false);
   const isExport = mode === 'export';
+
+  useEffect(() => {
+    if (isExport) return;
+    let active = true;
+    void window.codexvault
+      .backupPassphraseStatus()
+      .then((status) => {
+        if (active) setHasSavedPassphrase(Boolean(status.hasPassphrase));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [isExport]);
 
   const submit = async (event: FormEvent): Promise<void> => {
     event.preventDefault();
@@ -35,7 +50,12 @@ export function BackupModal({ mode, onClose, onExported, onImported }: BackupMod
         return;
       }
     } else if (passphrase.trim().length === 0) {
-      setError('请输入备份密码。');
+      if (!hasSavedPassphrase) {
+        setError('请输入备份密码。');
+        return;
+      }
+    } else if (passphrase.length < 8) {
+      setError('备份密码至少 8 位。');
       return;
     }
     setBusy(true);
@@ -94,7 +114,7 @@ export function BackupModal({ mode, onClose, onExported, onImported }: BackupMod
                 setPassphrase(event.target.value);
                 setError(null);
               }}
-              placeholder={isExport ? '至少 8 位' : '输入导出时设置的密码'}
+              placeholder={isExport ? '至少 8 位' : hasSavedPassphrase ? '留空沿用已保存的备份密码' : '输入导出时设置的密码'}
               autoComplete="off"
               data-autofocus
             />

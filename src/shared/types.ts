@@ -108,6 +108,8 @@ export interface AccountView {
   resetCredits?: ResetCreditsSnapshot;
   lowQuota: boolean;
   stale: boolean;
+  /** True when the stored credential can no longer be refreshed and the account must be logged in again. */
+  needsRelogin: boolean;
   hasLoginSecret: boolean;
   totpEnabled: boolean;
 }
@@ -122,6 +124,7 @@ export interface Settings {
   autoSwitchThreshold: number;
   autoRenewTokens: boolean;
   autoCheckSubscription: boolean;
+  autoRepairCodexNetwork: boolean;
 }
 
 export interface HistorySummary {
@@ -295,7 +298,23 @@ export interface CodexAppControlResult {
   snapshot: VaultSnapshot;
 }
 
+export interface CodexNetworkRepairResult {
+  proxyUrl?: string;
+  proxySource?: string;
+  wasRunning: boolean;
+  launched: boolean;
+  envApplied: boolean;
+  message: string;
+  snapshot: VaultSnapshot;
+}
+
 export type NetworkMonitorState = 'online' | 'degraded' | 'offline';
+
+export interface NetworkProxyStatus {
+  configured: boolean;
+  url?: string;
+  reachable: boolean;
+}
 
 export interface NetworkStatus {
   state: NetworkMonitorState;
@@ -304,6 +323,15 @@ export interface NetworkStatus {
   target: string;
   detail?: string;
   consecutiveFailures: number;
+  proxy?: NetworkProxyStatus;
+}
+
+export type CodexNetworkGuardEventType = 'proxy-down' | 'proxy-recovered' | 'needs-repair' | 'auto-repaired';
+
+export interface CodexNetworkGuardEvent {
+  type: CodexNetworkGuardEventType;
+  message: string;
+  proxyUrl?: string;
 }
 
 export interface LocalCandidate {
@@ -423,6 +451,10 @@ export interface BackupImportResult {
   updatedAccounts: RestoreAccountSummary[];
 }
 
+export interface BackupPassphraseStatus {
+  hasPassphrase: boolean;
+}
+
 export interface CloudProgressEvent {
   phase: string;
   message?: string;
@@ -528,6 +560,16 @@ export interface CodexErrorEntry {
   detail?: string;
 }
 
+export interface CodexReconnectSummary {
+  /** Number of reconnect cycles detected in the scanned Codex logs. */
+  count: number;
+  lastAt?: string;
+  lastMessage?: string;
+  /** Latest durable-host successful connection timestamp; when newer than lastAt, Codex has recovered. */
+  lastConnectedAt?: string;
+  active: boolean;
+}
+
 export interface DiagnosticsSummary {
   checkedAt: string;
   codexLogAvailable: boolean;
@@ -536,6 +578,7 @@ export interface DiagnosticsSummary {
   appErrors: DiagnosticEntry[];
   logFile: string;
   codexClearedAt?: string;
+  codexReconnects?: CodexReconnectSummary;
 }
 
 export interface CloudBackupMergeInfo {
@@ -544,6 +587,13 @@ export interface CloudBackupMergeInfo {
   addedFromCloud: number;
   updatedFromCloud: number;
   total: number;
+}
+
+export interface CloudLocalSyncInfo {
+  importedCount: number;
+  updatedCount: number;
+  addedAccounts: RestoreAccountSummary[];
+  updatedAccounts: RestoreAccountSummary[];
 }
 
 export interface CloudBackupResult {
@@ -557,6 +607,10 @@ export interface CloudBackupResult {
   merge?: CloudBackupMergeInfo;
   precheck?: BackupCheckReport;
   postcheck?: BackupCheckReport;
+  /** Accounts pulled back into the local vault from the cloud copy during this sync. */
+  localSync?: CloudLocalSyncInfo;
+  localSyncError?: string;
+  snapshot?: VaultSnapshot;
 }
 
 export interface CloudRestoreResult {
@@ -584,6 +638,7 @@ export interface CodexVaultApi {
   getTotpCode(accountId: string): Promise<ApiResult<TotpCodeResult>>;
   exportBackup(passphrase: string): Promise<ApiResult<BackupExportResult | null>>;
   importBackup(passphrase: string): Promise<ApiResult<BackupImportResult | null>>;
+  backupPassphraseStatus(): Promise<BackupPassphraseStatus>;
   cloudStatus(): Promise<ApiResult<CloudStatus>>;
   cloudBackup(input: CloudBackupInput): Promise<ApiResult<CloudBackupResult>>;
   cloudRestore(input: CloudRestoreInput): Promise<ApiResult<CloudRestoreResult>>;
@@ -596,6 +651,7 @@ export interface CodexVaultApi {
   reportClientError(entry: { message: string; stack?: string }): Promise<void>;
   openCodex(): Promise<ApiResult<CodexAppControlResult>>;
   closeCodex(): Promise<ApiResult<CodexAppControlResult>>;
+  repairCodexNetwork(): Promise<ApiResult<CodexNetworkRepairResult>>;
   networkStatus(): Promise<NetworkStatus | null>;
   checkNetwork(): Promise<NetworkStatus>;
   updateSettings(patch: Partial<Settings>): Promise<ApiResult<VaultSnapshot>>;
@@ -607,4 +663,5 @@ export interface CodexVaultApi {
   onLoginProgress(callback: (event: LoginProgressEvent) => void): () => void;
   onCloudProgress(callback: (event: CloudProgressEvent) => void): () => void;
   onNetworkStatus(callback: (status: NetworkStatus) => void): () => void;
+  onCodexNetworkEvent(callback: (event: CodexNetworkGuardEvent) => void): () => void;
 }

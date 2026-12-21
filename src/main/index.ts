@@ -3,11 +3,15 @@ import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { APP_NAME, IPC } from '../shared/constants';
-import type { QuotaWindow, VaultSnapshot } from '../shared/types';
+import type { NetworkProxyStatus, QuotaWindow, VaultSnapshot } from '../shared/types';
 import { isSafeExternalUrl, registerIpc } from './ipc';
 import { NetworkMonitor } from './vault/network-monitor';
-import { appendDiagnostic } from './vault/diagnostics';
+import { appendDiagnostic, readCodexReconnectState } from './vault/diagnostics';
 import { BackgroundKeeper } from './vault/background-keeper';
+import { BackupPassphraseStore } from './vault/passphrase-store';
+import { CodexNetworkGuard } from './vault/codex-network-guard';
+import { checkTcpReachable, detectSystemProxy } from './vault/codex-proxy';
+import { detectCodexProcesses } from './vault/process-detect';
 import { createElectronCrypto } from './vault/electron-crypto';
 import { CloudService } from './vault/cloud-service';
 import { LanzouController } from './vault/lanzou-controller';
@@ -36,6 +40,7 @@ let isQuitting = false;
 let startHidden = false;
 let refreshTimer: NodeJS.Timeout | null = null;
 let backgroundKeeper: BackgroundKeeper | null = null;
+let codexNetworkGuard: CodexNetworkGuard | null = null;
 let store: VaultStore;
 let service: VaultService;
 let loginController: LoginController | null = null;
@@ -377,12 +382,20 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  const resolveProxyState = async (): Promise<NetworkProxyStatus> => {
+    const info = await detectSystemProxy({ env: process.env, platform: process.platform }).catch(() => undefined);
+    if (!info) return { configured: false, reachable: false };
+    const reachable = await checkTcpReachable(info.url, 1200).catch(() => false);
+    return { configured: true, url: info.url, reachable };
+  };
+
   networkMonitor = new NetworkMonitor({
     fetchImpl: (url, init) =>
       net.fetch(url, {
         ...(init ?? {}),
         bypassCustomProtocolHandlers: true
       } as RequestInit & { bypassCustomProtocolHandlers: boolean }) as unknown as Promise<Response>,
+    resolveProxy: resolveProxyState,
     onUpdate: (status) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.networkStatusEvent, status);
@@ -392,6 +405,37 @@ async function bootstrap(): Promise<void> {
   });
 
   backgroundKeeper = new BackgroundKeeper({ service, store });
+  codexNetworkGuard = new CodexNetworkGuard({
+    resolveProxy: resolveProxyState,
+    readReconnects: () => readCodexReconnectState(process.env),
+    isCodexRunning: async () => (await detectCodexProcesses(process.platform)).running,
+    getSettings: () => store.getSettings(),
+    repair: async () => {
+      const result = await service.repairCodexNetwork();
+      return { message: result.message };
+    },
+    onEvent: (event) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC.codexNetworkEvent, event);
+      }
+      void appendDiagnostic(dataDir, { scope: 'network-guard', message: event.message });
+      if (event.type === 'auto-repaired' && process.env.CODEXVAULT_DISABLE_NOTIFY !== '1' && Notification.isSupported()) {
+        const notification = new Notification({
+          title: 'Codex 连接已自动修复',
+          body: event.message,
+          silent: false
+        });
+        notification.on('click', () => showMainWindow());
+        notification.show();
+      }
+    }
+  });
+
+  const backupPassphrases = new BackupPassphraseStore({
+    dataDir,
+    encryptText: (plain) => store.encryptText(plain),
+    decryptText: (cipher) => store.decryptText(cipher)
+  });
 
   registerIpc({
     service,
@@ -400,12 +444,14 @@ async function bootstrap(): Promise<void> {
     network: networkMonitor,
     dataDir,
     getWindow: () => mainWindow,
+    backupPassphrases,
     onSettingsChanged: () => {
       restartScheduler();
       backgroundKeeper?.restart();
       applyLaunchAtLogin();
       updateTrayMenu();
-    }
+    },
+    onCodexRepaired: () => codexNetworkGuard?.noteRepair()
   });
 
   startHidden = process.argv.includes('--autostart') && store.getSettings().closeToTray;
@@ -415,7 +461,10 @@ async function bootstrap(): Promise<void> {
   createWindow();
   networkMonitor.start();
   restartScheduler();
-  if (process.env.CODEXVAULT_NO_AUTO_START !== '1') backgroundKeeper.start();
+  if (process.env.CODEXVAULT_NO_AUTO_START !== '1') {
+    backgroundKeeper.start();
+    codexNetworkGuard.start();
+  }
   applyLaunchAtLogin();
   const idleTrim = setInterval(() => {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
@@ -446,6 +495,7 @@ if (!skipSingleInstanceLock && !app.requestSingleInstanceLock()) {
     lanzouController?.cancel();
     networkMonitor?.stop();
     backgroundKeeper?.stop();
+    codexNetworkGuard?.stop();
     if (refreshTimer) {
       clearInterval(refreshTimer);
       refreshTimer = null;

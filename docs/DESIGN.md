@@ -397,3 +397,58 @@
 - 打包后的 `dist/win-unpacked/CodexVault.exe`（v1.2.0）冒烟 146 项通过（两次复测，0 页面/控制台错误，私有内存 289–290 MB / 4 进程：289 / 290 MB，workingSet 566–609 MB）；`app.asar` 已核对版本 1.2.0、作者 Zaaaki，以及主进程 `clearDiagnostics / renewExpiringTokens / refreshSubscriptionStatuses / BackgroundKeeper` 与渲染层报错详情、登录并拉取、品牌标签代码；最终哈希见 README「安装与交付物」。
 - 本轮新增功能（后台令牌续期、订阅后台探测、报错详情/清理、蓝奏云登录后直接拉取、视觉改版）均由单元测试 + 本地 mock 端到端覆盖；未用真实蓝奏云账号复测新的直拉入口，热更新/真实 OpenAI 账单数据以实际返回字段为准。
 
+## 18. 第九版（v1.3.0）：恢复免密、Codex 系统代理注入与重连自动修复、失效账户剔除、云端双向同步
+
+### 18.1 版本与范围
+
+- `package.json` / `package-lock.json` 版本升至 `1.3.0`，作者保持 `Zaaaki`；安装包产物名变为 `CodexVault-Setup-1.3.0-x64.exe` / `CodexVault-Portable-1.3.0-x64.exe`。
+- 四项改造：① 备份密码记忆与恢复免输（本地 `.cvault` 与蓝奏云各自独立记忆，断开云连接仍保留）；② Codex 频繁「正在重新连接」根因定位与修复（系统代理环境注入、重连统计识别、代理守护自动修复、离线时显示系统代理未启动）；③ `needsRelogin` 失效账户识别、自动切换剔除/切离与提示；④ 云端同步回写（双向合并）与同步计数反馈。
+
+### 18.2 恢复免输：备份密码记忆
+
+- 根因：旧版仅把备份密码保存在 `cloud/lanzou.enc`，`CloudService.disconnect()` 删除整个文件导致重新登录后恢复必须再次输入；`CloudModal` 无论是否已保存都显示备份密码输入框；本地导入每次必须输入。
+- `passphrase-store.ts`：`BackupPassphraseStore` 用 `VaultStore.encryptText/decryptText`（DPAPI / Keychain）加密保存 `{ version, passphrase, updatedAt }`，原子写入（Windows EPERM/EACCES/EBUSY 重试 6 次），读取时校验至少 8 位，损坏或不可解密返回 `undefined`，明文不落盘。
+- 两份独立存储：本地导出/导入使用 `<dataDir>/backup-passphrase.enc`（`main/index.ts` 创建并经 `registerIpc({ backupPassphrases })` 传入）；云端使用 `<dataDir>/cloud/passphrase.enc`（`CloudService` 构造）。断开连接只删除 `cloud/lanzou.enc`，云端密码记忆保留。
+- 写入时机：本地导出成功、本地导入成功（含留空沿用）、云端备份/恢复/删除成功。`CloudStatus.hasPassphrase` = 云端配置内密码或 `cloud/passphrase.enc` 任一存在。
+- `CloudModal`：`connected && hasPassphrase` 时默认只显示「已保存登录会话与备份密码」说明与「更换账号或密码」；`!connected && hasPassphrase` 时只显示蓝奏云账号/密码与「已保存备份密码 · 登录蓝奏云后将自动沿用，恢复时无需再次输入备份密码」；`hasPassphrase` 时备份密码输入框隐藏，可通过「更换账号或密码 / 使用其他备份密码」展开（兼容更换密码或密码不一致）。
+- `BackupModal`（本地导入）：通过新 IPC `vault:backup-passphrase-status` 查询记忆；有记忆时占位符为「留空沿用已保存的备份密码」，留空提交由主进程 `importBackup` 取用记忆密码；仍可手动输入其他密码。
+- IPC：`vault:backup-passphrase-status`；`importBackup` 空密码走记忆、成功后回写；`exportBackup` 成功后写入本地记忆。
+
+### 18.3 Codex 反复「正在重新连接」根因与修复
+
+- 现象与证据（2026-12-21，本机）：Codex 桌面日志 `%LOCALAPPDATA%\Codex\Logs\2026\12\17\...` 反复出现 `error [AppServerConnection] app_server_connection.websocket_error ... errorCode=ECONNRESET hostKind=durable message="Client network socket disconnected before secure TLS connection was established"` 与 `app_server_connection.reconnect_scheduled hostId=durable`；系统代理为 `127.0.0.1:7890`（FlClash，WinINET `ProxyEnable=1`），`curl` 直连 `https://codex-cloud-backend.chatgpt.com/` 超时、经代理约 3 秒返回 HTTP 401。
+- 根因：Codex 的 durable 主机地址为 `wss://codex-cloud-backend.chatgpt.com/`（Long-lived）。解包 `app.asar` 的 `WebsocketTransport.connect` 可见其仅在 `socksProxyUrl` 存在或 `NODE_USE_ENV_PROXY === "1"` 时给 WebSocket 挂代理（后者使用 `https.Agent({ proxyEnv: process.env })`）；默认启动环境既无 `NODE_USE_ENV_PROXY/HTTPS_PROXY`，用户级 `NO_PROXY` 又令 `shouldDefaultToSystemProxy()` 返回 false，于是 WebSocket 直连被重置或超时，界面持续「正在重新连接」，而 Chromium 侧的 GPT 网络检测因遵循系统代理仍显示正常。
+- 机制验证：项目内用 Electron 45.8.1 内置 Node 24.24.0 执行 `https.Agent({ proxyEnv: { HTTPS_PROXY } })` 请求 durable 端点返回 401（直连超时），确认注入 `NODE_USE_ENV_PROXY=1 + HTTPS_PROXY` 有效。
+- `codex-proxy.ts`：`normalizeHttpProxyUrl`（仅 http/https，拒绝 socks）；`parseWindowsProxyServer`（单地址或 `http=;https=;socks=` 取 https→http）；`parseWindowsProxyRegistry`（`reg query ... Internet Settings`，仅 `ProxyEnable=0x1`）；`parseScutilProxy`（macOS `scutil --proxy`）；`detectSystemProxy`（环境变量优先，其次系统配置）；`mergeCodexNoProxy`（保留回环，补齐 localhost/127.0.0.1/::1，移除 `*` 与 chatgpt.com/openai.com 排除项以免抵消代理）；`buildCodexLaunchEnv`（写入 `HTTPS_PROXY/https_proxy/HTTP_PROXY/http_proxy` 与 `NODE_USE_ENV_PROXY=1`，不修改原 env）；`checkTcpReachable`；`resolveCodexLaunchConfig`。
+- 启动注入：`launchCodexApp` 新增 `childEnv`，`spawnDetached` 透传 `env`；`VaultService.launchCodexDefault` 在「打开 Codex」与九阶段切换 `relaunch` 时先 `resolveCodexLaunchConfig`，有代理则以 `childEnv` 直接启动 `ChatGPT.exe/Codex.exe` 并返回 `envApplied: true`（快捷方式 / AppsFolder 回退不保证注入）。代理端口暂不可达时仍然注入，等 FlClash 启动后下一次重试自动恢复。
+- `VaultService.repairCodexNetwork()`：未检测到 HTTP 代理时报错；读取进程 → 运行中则关闭根进程树并等待退出 → 优先用关闭时记录的主程序路径带代理环境重新启动（未运行则打开）→ 返回 `CodexNetworkRepairResult { proxyUrl, proxySource, wasRunning, launched, envApplied, message, snapshot }`；代理未启动时在消息中提示「代理当前未启动，启动后 Codex 将自动恢复连接」。IPC `codex:repair-network` 暴露给诊断弹窗与守护；`onCodexRepaired` 通知守护刷新忽略截止时间。
+- 重连统计：`diagnostics.ts` 的 `scanCodexLogs` 同次扫描解析 `reconnect_scheduled` / `websocket_error` / `connection_failed_before_ready` 与 `hostId=durable + next=connected`，`codexReconnects = { count, lastAt?, lastMessage?, lastConnectedAt?, active }`，`count = max(scheduled, websocketError)`，`active = count>0 && (无成功连接 || lastAt > lastConnectedAt)`；清理基线同样过滤重连记录；导出 `readCodexReconnectState` 供守护使用。
+- 界面：总览系统条在 `active && count >= 2` 时显示「Codex 反复重连 N 次」徽标（点击打开诊断弹窗）；`DiagnosticsModal` 顶部横幅显示次数、最近错误与时间、「应用代理并重启 Codex」按钮与失败内联错误；复制报告包含重连信息；`codexReconnects` 纳入共享诊断资源，清理后徽标与横幅同步消失。
+- 代理守护 `CodexNetworkGuard`（`codex-network-guard.ts`）：默认 15 秒 tick、启动后 8 秒首检、`unref`、防重入；每 tick 调用注入的 `resolveProxy/readReconnects/isCodexRunning/getSettings/repair/onEvent`：
+  - 代理未配置 → 重置计数；代理已配置但端口不可达 → 首次或状态变化时发出 `proxy-down`（系统代理未启动），不自动修复；
+  - 代理可达 + Codex 运行 + 重连日志 `active` 且最近一次失败距今 ≤5 分钟、晚于忽略截止时间且不在 5 分钟冷却内 → 连续 2 个 tick 确认（约 30 秒，过滤抖动）后：`autoRepairCodexNetwork` 开启则调用 `repair` 并发出 `auto-repaired`，关闭则每次故障只发一次 `needs-repair`；
+  - 修复或手动修复后记录 `ignoreBeforeMs`，重启前的旧日志不会造成重复重启；`noteRepair()` 供手动修复同步截止时间。
+  - 主进程 `index.ts` 组装：`resolveProxyState` 同时供 `NetworkMonitor.resolveProxy` 与守护；`onEvent` 通过 `codex:network-event` 推送到渲染层（App 弹出 toast 并刷新诊断），并在自动修复时发系统通知与写诊断日志；`CODEXVAULT_NO_AUTO_START=1` 时不启动；`Settings.autoRepairCodexNetwork`（默认 true）与设置页开关「代理恢复后自动修复 Codex 连接」。
+- 网络状态：`NetworkMonitor` 探测失败时附加 `proxy: { configured, url?, reachable }`；离线且代理未启动时详情为「系统代理 127.0.0.1:7890 未启动，请启动代理后重试」，代理已启动但仍不可达时为「代理 ... 已启动，但仍无法连接 OpenAI」。
+- 真实环境验证（2026-12-21）：`resolveCodexLaunchConfig` 读取注册表返回 `http://127.0.0.1:7890`（source=windows、reachable=true、NODE_USE_ENV_PROXY=1、NO_PROXY 保留回环）；调用 `launchCodexApp` 携带该环境启动 Store 版 Codex：`method=exe, envApplied=true`，20 秒内新日志出现 1 条 `hostId=durable ... next=connected`、0 条 `websocket_error/reconnect_scheduled`，随后关闭 `closed: 1, failed: 0`。
+
+### 18.4 失效账户智能识别与自动切换剔除
+
+- `store.ts` 导出 `accountNeedsRelogin`：OAuth 账户 `status === 'reauth'` 或 `status === 'error' && statusCode === 'auth'`；`AccountView.needsRelogin` 派生字段；网络错误（`error + network`）不视为失效。
+- `VaultService.pickBackupAccount` 跳过 `needsRelogin`；`enforceQuotaGuard` 在当前账户 `needsRelogin` 时（即使 `status !== 'ok'` 或额度缓存用尽）也触发，用独立签名 `activeId:reauth` 复用 5 分钟冷却；有健康备用时自动切换到额度最高者，通知文案「账户失效：… 需要重新登录，已自动切换到 …」；无备用时提示「当前账户需要重新登录，且没有满足条件的备用账户」。
+- 界面：`accountStatusInfo`、`Sidebar`、`QuotaCard`、`SwitchConfirmModal`、`AccountDetail` 均改用 `needsRelogin`；详情页对 `needsRelogin` 显示红色警示条，含登录信息的账户提供「重新登录」按钮（否则提示重新登录 Codex 后同步）；总览新增「需重新登录 N 个账户」条（账户名 +「去处理」打开首个账户），额度预警的备用账户推荐同样排除失效账户。
+
+### 18.5 云端双向同步（回写）
+
+- `VaultService.mergeCloudAccounts(payload)`：从云端条目按 id → accountId（OAuth）→ email+authMode 查找本机账户；缺失则经 `buildAccountFromBackupEntry` 新建（沿用备份空间编号规则并保留密文登录信息）；已存在时比较 `max(lastRefreshedAt, tokenExpiresAt, updatedAt, createdAt)`，仅云端严格更新才覆盖（云端条目缺登录信息时保留本机登录信息），否则只在云端条目含登录信息而本机缺失时补齐登录密文；不改标签/备注已有值与本地设置，不调用网络刷新；有变更时 `reconcileActiveFromLocal()` 并 `emit()`。
+- 复用重构：`restoreBackup` 与 `mergeCloudAccounts` 共用 `findExistingForBackupEntry / buildAccountFromBackupEntry`，保持原有恢复行为不变。
+- `CloudService.backup` 在验证通过后保存密码记忆，若有云端最新载荷则调用 `mergeCloudAccounts`，结果写入 `CloudBackupResult.localSync { importedCount, updatedCount, addedAccounts, updatedAccounts } / snapshot / localSyncError`（回写失败只标记错误，不影响已上传备份）；App（首页立即同步与云弹窗）与 SettingsPage 应用返回的 snapshot 并在 toast 追加「同步回本机 N 个账户 / 更新本机 N 个账户」。
+- 本地/云端密码存储相互独立（见 18.2）；`CloudBackupResult` 类型与 `saveConfig` 逻辑保持兼容；`sanitizeSettings` 补全后台与代理开关字段的备份清洗。
+
+### 18.6 验证
+
+- `npm run typecheck` 通过；单元测试 20 个文件 143 条全部通过：新增 `codex-proxy.test.ts`（代理地址/注册表/scutil 解析、环境优先、NO_PROXY 清洗、注入、TCP 可达）、`codex-network-guard.test.ts`（代理未启动单次提示、恢复后两次确认自动修复、关闭开关仅提示、忽略已恢复/过期/未运行、冷却与 noteRepair 截止）、`passphrase-store.test.ts`（加密存储、损坏回退、断开保留与云端独立文件），扩展 `diagnostics.test.ts`（重连统计/恢复/清理基线）、`store.test.ts`（needsRelogin 判定）、`service.test.ts`（失效当前账户自动切离、失效备用剔除、mergeCloudAccounts 导入/更新/零网络、repairCodexNetwork 无代理报错/运行中重启/未运行打开）。
+- 源码冒烟 152 项断言通过、0 页面/控制台错误、26 张截图（`25-diagnostics-detail.png` 重连横幅、`26-cloud-login-pull.png` 免备份密码直拉），源码私有内存 286 MB / 4 进程（workingSet 568 MB）。新增覆盖：总览「Codex 反复重连 2 次」徽标与诊断横幅、一键清理同步移除；本地备份密码记忆（`backup-passphrase.enc` 无明文）与本地导入留空免密成功；云端密码记忆（`cloud/passphrase.enc`）、已连接弹窗免密（0 输入框）、断开后登录并拉取仅需蓝奏云账号密码；立即同步回写本机账户并刷新列表（「同步回本机 1 个账户」）、随后云端恢复为「新增 0 个，更新 5 个」；设置页新开关与版本「v1.3.0」；带注入环境打开/关闭 Codex 继续通过。
+- 打包后的 exe 冒烟：- 打包后的 `dist/win-unpacked/CodexVault.exe`（v1.3.0）冒烟 152 项通过（两次复测，0 页面/控制台错误，私有内存 280–292 MB / 4 进程：280 / 292 MB，workingSet 602–610 MB）；`app.asar` 已核对版本 1.3.0、作者 Zaaaki，主进程包含 `repairCodexNetwork / CodexNetworkGuard / mergeCloudAccounts / BackupPassphraseStore / resolveCodexLaunchConfig`，渲染层包含「Codex 反复重连 / 应用代理并重启 Codex / 已保存登录会话与备份密码 / 无需再次输入备份密码 / 需重新登录 / 代理恢复后自动修复 Codex 连接 / 同步回本机」；保留 `await import("node:sqlite")` 动态导入；最终哈希见 README「安装与交付物」。。
+- 真实环境：见 18.3 真实启动验证；本地导入、云端双向回写与断开免密直拉由单元测试与 mock 冒烟覆盖，未用真实蓝奏云账号复测（上一轮真实账号验证了登录、上传与恢复）。
+

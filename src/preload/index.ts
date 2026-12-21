@@ -5,6 +5,7 @@ import type {
   ApiResult,
   BackupExportResult,
   BackupImportResult,
+  BackupPassphraseStatus,
   CloudBackupInput,
   CloudBackupResult,
   CloudDeleteInput,
@@ -12,6 +13,8 @@ import type {
   CloudRestoreInput,
   CloudRestoreResult,
   CloudStatus,
+  CodexNetworkGuardEvent,
+  CodexNetworkRepairResult,
   CodexVaultApi,
   LoginProgressEvent,
   LoginResult,
@@ -47,6 +50,7 @@ const api: CodexVaultApi = {
     ipcRenderer.invoke(IPC.exportBackup, passphrase) as Promise<ApiResult<BackupExportResult | null>>,
   importBackup: (passphrase: string) =>
     ipcRenderer.invoke(IPC.importBackup, passphrase) as Promise<ApiResult<BackupImportResult | null>>,
+  backupPassphraseStatus: () => ipcRenderer.invoke(IPC.backupPassphraseStatus) as Promise<BackupPassphraseStatus>,
   cloudStatus: () => ipcRenderer.invoke(IPC.cloudStatus) as Promise<ApiResult<CloudStatus>>,
   cloudBackup: (input: CloudBackupInput) => ipcRenderer.invoke(IPC.cloudBackup, input) as Promise<ApiResult<CloudBackupResult>>,
   cloudRestore: (input: CloudRestoreInput) => ipcRenderer.invoke(IPC.cloudRestore, input) as Promise<ApiResult<CloudRestoreResult>>,
@@ -59,6 +63,7 @@ const api: CodexVaultApi = {
   reportClientError: (entry: { message: string; stack?: string }) => ipcRenderer.invoke(IPC.reportClientError, entry).then(() => undefined),
   openCodex: () => ipcRenderer.invoke(IPC.codexOpen),
   closeCodex: () => ipcRenderer.invoke(IPC.codexClose),
+  repairCodexNetwork: () => ipcRenderer.invoke(IPC.codexRepairNetwork) as Promise<ApiResult<CodexNetworkRepairResult>>,
   networkStatus: () => ipcRenderer.invoke(IPC.networkStatus) as Promise<NetworkStatus | null>,
   checkNetwork: () => ipcRenderer.invoke(IPC.networkCheck) as Promise<NetworkStatus>,
   updateSettings: (patch: Partial<Settings>) => ipcRenderer.invoke(IPC.updateSettings, patch),
@@ -98,6 +103,13 @@ const api: CodexVaultApi = {
     ipcRenderer.on(IPC.networkStatusEvent, listener);
     return () => {
       ipcRenderer.removeListener(IPC.networkStatusEvent, listener);
+    };
+  },
+  onCodexNetworkEvent: (callback: (event: CodexNetworkGuardEvent) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: CodexNetworkGuardEvent): void => callback(payload);
+    ipcRenderer.on(IPC.codexNetworkEvent, listener);
+    return () => {
+      ipcRenderer.removeListener(IPC.codexNetworkEvent, listener);
     };
   }
 };

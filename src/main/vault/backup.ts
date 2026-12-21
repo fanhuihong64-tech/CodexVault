@@ -199,7 +199,15 @@ function sanitizeSettings(raw: unknown): Settings | undefined {
   if ([0, 1, 5, 15, 30].includes(raw.refreshIntervalMin as number)) {
     settings.refreshIntervalMin = raw.refreshIntervalMin as Settings['refreshIntervalMin'];
   }
-  for (const key of ['launchAtLogin', 'closeToTray', 'lowQuotaNotify', 'autoSwitchOnLowQuota'] as const) {
+  for (const key of [
+    'launchAtLogin',
+    'closeToTray',
+    'lowQuotaNotify',
+    'autoSwitchOnLowQuota',
+    'autoRenewTokens',
+    'autoCheckSubscription',
+    'autoRepairCodexNetwork'
+  ] as const) {
     if (typeof raw[key] === 'boolean') settings[key] = raw[key] as boolean;
   }
   if (typeof raw.lowQuotaThreshold === 'number' && Number.isFinite(raw.lowQuotaThreshold)) {

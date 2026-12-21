@@ -37,6 +37,7 @@ import {
   type LanzouFolder
 } from './lanzou-client';
 import type { LanzouController } from './lanzou-controller';
+import { BackupPassphraseStore } from './passphrase-store';
 import type { VaultService } from './service';
 import { VaultValidationError, type StoredAccount, type VaultStore } from './store';
 import { createZip, readZip } from './zip';
@@ -108,6 +109,7 @@ export class CloudService {
   private readonly now: () => Date;
   private readonly onProgress?: (event: CloudProgressEvent) => void;
   private readonly configPath: string;
+  private readonly passphrases: BackupPassphraseStore;
 
   constructor(options: CloudServiceOptions) {
     this.store = options.store;
@@ -118,6 +120,23 @@ export class CloudService {
     this.now = options.now ?? (() => new Date());
     this.onProgress = options.onProgress;
     this.configPath = join(options.dataDir, 'cloud', 'lanzou.enc');
+    this.passphrases = new BackupPassphraseStore({
+      dataDir: options.dataDir,
+      filePath: join(options.dataDir, 'cloud', 'passphrase.enc'),
+      encryptText: (plain) => this.store.encryptText(plain),
+      decryptText: (cipher) => this.store.decryptText(cipher),
+      now: this.now
+    });
+  }
+
+  /** Last backup passphrase that worked on this device (system-encrypted, never plaintext on disk). */
+  async getSavedPassphrase(): Promise<string | undefined> {
+    return this.passphrases.get();
+  }
+
+  /** Remembers a passphrase after a successful export/import so later restores do not ask for it again. */
+  async rememberPassphrase(passphrase: string): Promise<void> {
+    await this.passphrases.save(passphrase);
   }
 
   private emit(phase: string, message?: string): void {
@@ -186,12 +205,12 @@ export class CloudService {
   }
 
   async getStatus(): Promise<CloudStatus> {
-    const stored = await this.loadConfig();
-    if (!stored) return { connected: false, folderName: FOLDER_NAME, hasPassphrase: false };
+    const [stored, savedPassphrase] = await Promise.all([this.loadConfig(), this.passphrases.get()]);
+    if (!stored) return { connected: false, folderName: FOLDER_NAME, hasPassphrase: Boolean(savedPassphrase) };
     const status: CloudStatus = {
       connected: hasLanzouSession(stored.cookies),
       folderName: stored.folderName || FOLDER_NAME,
-      hasPassphrase: !!stored.passphrase
+      hasPassphrase: Boolean(stored.passphrase || savedPassphrase)
     };
     const displayName = stored.displayName || stored.username;
     if (displayName) status.username = displayName;
@@ -251,13 +270,13 @@ export class CloudService {
     passphrase: string;
     client: LanzouClient;
   }> {
-    const stored = await this.loadConfig();
+    const [stored, savedPassphrase] = await Promise.all([this.loadConfig(), this.passphrases.get()]);
     const config: StoredCloudConfig = stored ?? { username: '', cookies: [], folderName: FOLDER_NAME };
     const inputName = typeof input.username === 'string' ? input.username.trim() : '';
     const username = inputName || config.username;
     if (!username) throw new VaultValidationError('请输入蓝奏云账号。');
     const inputPassphrase = typeof input.passphrase === 'string' && input.passphrase.trim() ? input.passphrase : '';
-    const passphrase = inputPassphrase || config.passphrase || '';
+    const passphrase = inputPassphrase || config.passphrase || savedPassphrase || '';
     if (!passphrase) throw new VaultValidationError('请设置备份密码（至少 8 位）。');
     assertBackupPassphrase(passphrase);
 
@@ -522,6 +541,26 @@ export class CloudService {
         items: postItems
       };
 
+      await this.passphrases.save(ctx.passphrase).catch(() => undefined);
+      // Bidirectional sync: bring cloud-only / newer accounts into the local vault so both devices converge.
+      let localSync: CloudBackupResult['localSync'];
+      let localSyncError: string | undefined;
+      let syncedSnapshot: VaultSnapshot | undefined;
+      if (remotePayload) {
+        try {
+          const synced = await this.service.mergeCloudAccounts(remotePayload);
+          localSync = {
+            importedCount: synced.importedCount,
+            updatedCount: synced.updatedCount,
+            addedAccounts: synced.addedAccounts,
+            updatedAccounts: synced.updatedAccounts
+          };
+          syncedSnapshot = synced.snapshot;
+        } catch (err) {
+          localSyncError = err instanceof Error ? err.message : '同步云端账户到本机失败';
+        }
+      }
+
       const at = createdAt.toISOString();
       const config: StoredCloudConfig = {
         username: ctx.username,
@@ -556,6 +595,9 @@ export class CloudService {
         postcheck
       };
       if (config.uid) result.uid = config.uid;
+      if (localSync) result.localSync = localSync;
+      if (localSyncError) result.localSyncError = localSyncError;
+      if (syncedSnapshot) result.snapshot = syncedSnapshot;
       return result;
     } catch (err) {
       this.emit('failed');
@@ -691,6 +733,7 @@ export class CloudService {
         config.lastBackup = { fileName: nextFileName, at: now.toISOString(), size: nextSize, fileId: nextFileId };
       }
       await this.saveConfig(config);
+      await this.passphrases.save(ctx.passphrase).catch(() => undefined);
       const localsAfter = this.store.listAccounts();
       const remainingAccounts = remaining.map((account) => this.cloudSummary(account, localsAfter));
       this.emit('done', '已删除云端凭证');
@@ -758,6 +801,7 @@ export class CloudService {
       const backupFile = entries.get('backup.cvault');
       if (!backupFile) throw new VaultValidationError('云端备份中缺少备份数据。');
       const restored = await this.service.restoreBackup(ctx.passphrase, backupFile.toString('utf8'));
+      await this.passphrases.save(ctx.passphrase).catch(() => undefined);
       const config: StoredCloudConfig = {
         username: ctx.username,
         cookies: ctx.client.getCookies(),

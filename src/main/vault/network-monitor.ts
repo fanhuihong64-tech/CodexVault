@@ -1,4 +1,5 @@
-import type { NetworkStatus } from '../../shared/types';
+import type { NetworkProxyStatus, NetworkStatus } from '../../shared/types';
+import { proxyHostLabel } from './codex-proxy';
 
 export const DEFAULT_NETWORK_PRIMARY_URL = 'https://chatgpt.com/cdn-cgi/trace';
 export const DEFAULT_NETWORK_FALLBACK_URL = 'https://auth.openai.com/.well-known/openid-configuration';
@@ -15,6 +16,8 @@ export interface NetworkMonitorOptions {
   intervalMs?: number;
   timeoutMs?: number;
   fetchImpl?: NetworkProbeFetch;
+  /** Optional system-proxy state probe; used to explain offline results when the proxy itself is not running. */
+  resolveProxy?: () => Promise<NetworkProxyStatus>;
   now?: () => Date;
   onUpdate?: (status: NetworkStatus) => void;
   /** Polling is skipped while this returns false (e.g. the main window is hidden to the tray). */
@@ -93,6 +96,7 @@ export class NetworkMonitor {
   private readonly intervalMs: number;
   private readonly timeoutMs: number;
   private readonly fetchImpl: NetworkProbeFetch;
+  private readonly resolveProxy?: () => Promise<NetworkProxyStatus>;
   private readonly now: () => Date;
   private readonly onUpdate?: (status: NetworkStatus) => void;
   private readonly shouldPoll?: () => boolean;
@@ -107,6 +111,7 @@ export class NetworkMonitor {
     this.intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.fetchImpl = options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
+    this.resolveProxy = options.resolveProxy;
     this.now = options.now ?? (() => new Date());
     this.onUpdate = options.onUpdate;
     this.shouldPoll = options.shouldPoll;
@@ -145,6 +150,7 @@ export class NetworkMonitor {
       };
     } else {
       const fallback = await probeUrl(this.fallbackUrl, this.timeoutMs, this.fetchImpl);
+      const proxy = await this.resolveProxy?.().catch(() => undefined);
       if (fallback.reachable) {
         status = {
           state: 'degraded',
@@ -155,15 +161,21 @@ export class NetworkMonitor {
           consecutiveFailures: previousFailures + 1
         };
       } else {
+        const proxyDown = !!proxy && proxy.configured && !proxy.reachable;
+        const proxyReady = !!proxy && proxy.configured && proxy.reachable;
+        let detail = primary.error ?? fallback.error ?? '无法连接 OpenAI';
+        if (proxyDown) detail = '系统代理 ' + proxyHostLabel(proxy.url ?? '') + ' 未启动，请启动代理后重试';
+        else if (proxyReady) detail = '代理 ' + proxyHostLabel(proxy.url ?? '') + ' 已启动，但仍无法连接 OpenAI';
         status = {
           state: 'offline',
           latencyMs: null,
           checkedAt,
           target: hostLabel(this.primaryUrl),
-          detail: primary.error ?? fallback.error ?? '无法连接 OpenAI',
+          detail,
           consecutiveFailures: previousFailures + 1
         };
       }
+      if (proxy) status.proxy = proxy;
     }
     this.status = status;
     this.onUpdate?.(status);

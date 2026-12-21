@@ -161,6 +161,7 @@ export function OverviewPage({
   const activeAccount = accounts.find((account) => account.id === activeAccountId);
   const activeName = activeAccount ? accountDisplayName(activeAccount) : undefined;
   const subtitle = accounts.length + ' 个账户' + (activeName ? ' · Codex 当前使用 ' + activeName : ' · 尚未指定当前账户');
+  const reloginAccounts = accounts.filter((account) => account.needsRelogin);
 
   // Quota alert + suggested backup (evaluated with the auto-switch threshold when enabled).
   const warningThreshold = autoSwitchEnabled ? autoSwitchThreshold : threshold;
@@ -175,7 +176,7 @@ export function OverviewPage({
       const pct = worst ? Math.round(worst.remainingPercent) : 0;
       const windowName = worst ? worst.label : '额度';
       const backups = accounts
-        .filter((account) => account.id !== activeAccount.id && account.authMode === 'oauth' && account.status === 'ok' && account.quota)
+        .filter((account) => account.id !== activeAccount.id && account.authMode === 'oauth' && !account.needsRelogin && account.status === 'ok' && account.quota)
         .map((account) => {
           const windows = [account.quota?.primary, account.quota?.secondary].filter(Boolean) as QuotaWindow[];
           const min = windows.length
@@ -265,6 +266,19 @@ export function OverviewPage({
                   Codex 报错 {diagnostics.codexErrorCount} 条
                 </button>
               )}
+              {diagnostics?.codexReconnects &&
+                diagnostics.codexReconnects.active &&
+                diagnostics.codexReconnects.count >= 2 && (
+                  <button
+                    type="button"
+                    className="system-bar__error system-bar__error--action system-bar__reconnect"
+                    onClick={onShowDiagnostics}
+                    title={(diagnostics.codexReconnects.lastMessage ?? 'Codex 远程连接反复重连') + ' · 点击查看并修复'}
+                  >
+                    <AlertTriangle size={12} />
+                    Codex 反复重连 {diagnostics.codexReconnects.count} 次
+                  </button>
+                )}
             </div>
             <div className="system-bar__actions">
               <button className="btn btn--primary btn--xs" onClick={onOpenCodex} disabled={codexBusy !== null}>
@@ -382,6 +396,22 @@ export function OverviewPage({
                 切换到 {accountDisplayName(quotaAlert.backup)}
               </button>
             )}
+          </div>
+        )}
+
+        {reloginAccounts.length > 0 && (
+          <div className="quota-alert relogin-alert">
+            <AlertTriangle size={16} />
+            <div className="quota-alert__text">
+              <strong>需重新登录 {reloginAccounts.length} 个账户</strong>
+              <span>
+                {reloginAccounts.map((account) => accountDisplayName(account)).join('、')}
+                {' '}的凭证已失效，已从自动切换候选中剔除；重新登录后自动恢复。
+              </span>
+            </div>
+            <button className="btn btn--secondary btn--xs" onClick={() => onOpen(reloginAccounts[0].id)}>
+              去处理
+            </button>
           </div>
         )}
 

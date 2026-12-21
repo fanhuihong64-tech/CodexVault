@@ -28,9 +28,9 @@ interface SidebarProps {
 
 function AccountQuota({ account, threshold }: { account: AccountView; threshold: number }) {
   if (account.authMode === 'api_key') return <span className="side-account__quota-text">API Key</span>;
+  if (account.needsRelogin) return <span className="side-account__quota-text is-danger">需重新登录</span>;
   const windows = [account.quota?.primary, account.quota?.secondary].filter(Boolean);
   if (!windows.length) {
-    if (account.status === 'reauth') return <span className="side-account__quota-text is-danger">需重新登录</span>;
     if (account.status === 'error') return <span className="side-account__quota-text is-warn">同步异常</span>;
     return <span className="side-account__quota-text">等待同步</span>;
   }

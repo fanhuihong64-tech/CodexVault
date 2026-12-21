@@ -83,6 +83,7 @@ describe('VaultStore', () => {
     expect(view.lowQuota).toBe(true);
     expect(view.hasRefreshToken).toBe(true);
     expect(view.stale).toBe(false);
+    expect(view.needsRelogin).toBe(false);
     expect(JSON.stringify(view)).not.toContain('secretCipher');
     expect(JSON.stringify(view)).not.toContain('super-secret-token');
   });
@@ -96,8 +97,14 @@ describe('VaultStore', () => {
     const view = store.toView(account, 20);
     expect(view.stale).toBe(true);
     expect(view.status).toBe('reauth');
+    expect(view.needsRelogin).toBe(true);
     const noCache = store.toView({ ...account, quota: undefined }, 20);
     expect(noCache.stale).toBe(false);
+    expect(noCache.needsRelogin).toBe(true);
+    const authError = store.toView({ ...account, status: 'error', statusCode: 'auth' }, 20);
+    expect(authError.needsRelogin).toBe(true);
+    const networkError = store.toView({ ...account, status: 'error', statusCode: 'network' }, 20);
+    expect(networkError.needsRelogin).toBe(false);
   });
 
   it('refuses to persist when system encryption is unavailable', async () => {

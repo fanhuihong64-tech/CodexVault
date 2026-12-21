@@ -113,6 +113,12 @@ export function parseLoginSecret(value: unknown): LoginSecret | undefined {
   return login;
 }
 
+/** True when stored OAuth material is known to require a fresh sign-in rather than a retry. */
+export function accountNeedsRelogin(account: Pick<StoredAccount, 'authMode' | 'status' | 'statusCode'>): boolean {
+  if (account.authMode !== 'oauth') return false;
+  return account.status === 'reauth' || (account.status === 'error' && account.statusCode === 'auth');
+}
+
 export class VaultStore {
   private readonly filePath: string;
   private readonly spacesDir: string;
@@ -296,6 +302,7 @@ export class VaultStore {
       }
       if (typeof input.autoRenewTokens === 'boolean') settings.autoRenewTokens = input.autoRenewTokens;
       if (typeof input.autoCheckSubscription === 'boolean') settings.autoCheckSubscription = input.autoCheckSubscription;
+      if (typeof input.autoRepairCodexNetwork === 'boolean') settings.autoRepairCodexNetwork = input.autoRepairCodexNetwork;
     }
     return settings;
   }
@@ -406,6 +413,10 @@ export class VaultStore {
         throw new VaultValidationError('自动切换阈值无效。');
       }
       next.autoSwitchThreshold = Math.min(30, Math.max(5, Math.round(patch.autoSwitchThreshold)));
+    }
+    if (patch.autoRepairCodexNetwork !== undefined) {
+      if (typeof patch.autoRepairCodexNetwork !== 'boolean') throw new VaultValidationError('自动修复连接设置无效。');
+      next.autoRepairCodexNetwork = patch.autoRepairCodexNetwork;
     }
     this.data.settings = next;
     await this.persist();
@@ -555,6 +566,7 @@ export class VaultStore {
       status: account.status,
       lowQuota: account.authMode === 'oauth' && isLowQuota(account.quota, threshold),
       stale: (account.status === 'reauth' || account.status === 'error') && !!(account.quota || account.subscription),
+      needsRelogin: accountNeedsRelogin(account),
       hasLoginSecret: account.loginEnabled === true,
       totpEnabled: account.totpEnabled === true
     };

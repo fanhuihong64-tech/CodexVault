@@ -18,6 +18,7 @@ import type { CloudService } from './vault/cloud-service';
 import { appendDiagnostic, clearDiagnostics, getDiagnosticsSummary } from './vault/diagnostics';
 import { VaultCryptoError } from './vault/crypto-types';
 import type { LoginController } from './vault/login-controller';
+import type { BackupPassphraseStore } from './vault/passphrase-store';
 import type { NetworkMonitor } from './vault/network-monitor';
 import { OpenAIRequestError } from './vault/openai-client';
 import type { VaultService } from './vault/service';
@@ -80,6 +81,8 @@ export interface RegisterIpcOptions {
   dataDir: string;
   getWindow: () => BrowserWindow | null;
   onSettingsChanged?: (snapshot: VaultSnapshot) => void;
+  onCodexRepaired?: () => void;
+  backupPassphrases?: BackupPassphraseStore;
 }
 
 export function registerIpc(options: RegisterIpcOptions): void {
@@ -176,15 +179,20 @@ export function registerIpc(options: RegisterIpcOptions): void {
         targetPath = picked.filePath;
       }
       await fs.writeFile(targetPath, backup.json, { encoding: 'utf8', mode: 0o600 });
+      await options.backupPassphrases?.save(passphrase).catch(() => undefined);
       return { fileName: basename(targetPath), count: backup.count };
     })
   );
 
   ipcMain.handle(IPC.importBackup, (_event, passphrase: unknown) =>
     guard<BackupImportResult | null>(async () => {
-      if (typeof passphrase !== 'string') throw new VaultValidationError('请输入备份密码。');
-      if (passphrase.trim().length === 0) throw new VaultValidationError('请输入备份密码。');
-      if (passphrase.length < 8) throw new VaultValidationError('备份密码至少 8 位。');
+      const rawPassphrase = typeof passphrase === 'string' ? passphrase : '';
+      const savedPassphrase = rawPassphrase
+        ? undefined
+        : await options.backupPassphrases?.get().catch(() => undefined);
+      const effectivePassphrase = rawPassphrase || savedPassphrase || '';
+      if (effectivePassphrase.trim().length === 0) throw new VaultValidationError('请输入备份密码。');
+      if (effectivePassphrase.length < 8) throw new VaultValidationError('备份密码至少 8 位。');
       const smokePath = process.env.CODEXVAULT_BACKUP_OPEN_PATH?.trim();
       let sourcePath: string | undefined;
       if (smokePath) {
@@ -207,7 +215,8 @@ export function registerIpc(options: RegisterIpcOptions): void {
       if (!stat.isFile()) throw new VaultValidationError('请选择一个备份文件。');
       if (stat.size > 20 * 1024 * 1024) throw new VaultValidationError('备份文件过大。');
       const text = await fs.readFile(sourcePath, 'utf8');
-      const restored = await service.restoreBackup(passphrase, text);
+      const restored = await service.restoreBackup(effectivePassphrase, text);
+      await options.backupPassphrases?.save(effectivePassphrase).catch(() => undefined);
       options.onSettingsChanged?.(restored.snapshot);
       return {
         snapshot: restored.snapshot,
@@ -218,6 +227,10 @@ export function registerIpc(options: RegisterIpcOptions): void {
       };
     })
   );
+
+  ipcMain.handle(IPC.backupPassphraseStatus, async () => ({
+    hasPassphrase: Boolean(await options.backupPassphrases?.get().catch(() => undefined))
+  }));
 
   ipcMain.handle(IPC.cloudStatus, () => guard(() => cloud.getStatus()));
 
@@ -273,6 +286,14 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(IPC.codexOpen, () => guard(() => service.openCodexApp()));
 
   ipcMain.handle(IPC.codexClose, () => guard(() => service.closeCodexApp()));
+
+  ipcMain.handle(IPC.codexRepairNetwork, () =>
+    guard(async () => {
+      const repaired = await service.repairCodexNetwork();
+      options.onCodexRepaired?.();
+      return repaired;
+    })
+  );
 
   ipcMain.handle(IPC.networkStatus, () => network.getStatus());
 

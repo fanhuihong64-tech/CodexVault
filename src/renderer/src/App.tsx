@@ -72,6 +72,17 @@ function cloudCheckNote(result: CloudBackupResult): string {
   return result.postcheck.ok ? ' · 前后校验通过' : ' · 校验未通过';
 }
 
+function cloudLocalSyncNote(result: CloudBackupResult): string {
+  const sync = result.localSync;
+  const parts: string[] = [];
+  if (sync) {
+    if (sync.importedCount > 0) parts.push('同步回本机 ' + sync.importedCount + ' 个账户');
+    else if (sync.updatedCount > 0) parts.push('更新本机 ' + sync.updatedCount + ' 个账户');
+  }
+  if (result.localSyncError) parts.push('本机同步未完成');
+  return parts.length ? ' · ' + parts.join(' · ') : '';
+}
+
 interface RestoreReportState {
   title: string;
   fileName?: string;
@@ -151,11 +162,19 @@ export function App() {
     void loadSnapshot();
     const offSnapshot = window.codexvault.onSnapshot((next) => applySnapshot(next));
     const offProgress = window.codexvault.onSwitchProgress((event) => setSwitchProgress(event));
+    const offNetworkEvent = window.codexvault.onCodexNetworkEvent((event) => {
+      if (event.type === 'auto-repaired') notify('success', 'Codex 连接已自动修复', event.message);
+      else if (event.type === 'needs-repair') notify('info', 'Codex 连接需要修复', event.message);
+      else if (event.type === 'proxy-down') notify('info', '系统代理未启动', event.message);
+      else if (event.type === 'proxy-recovered') notify('success', '系统代理已恢复', event.message);
+      void diagnosticsResource.load();
+    });
     return () => {
       offSnapshot();
       offProgress();
+      offNetworkEvent();
     };
-  }, [applySnapshot, loadSnapshot]);
+  }, [applySnapshot, loadSnapshot, notify]);
 
   useEffect(() => {
     if (snapshot) document.documentElement.dataset.platform = snapshot.meta.platform;
@@ -478,11 +497,12 @@ export function App() {
         if (/密码|连接|登录|会话/.test(result.error)) setCloudModalMode('backup');
         return;
       }
+      if (result.data.snapshot) applySnapshot(result.data.snapshot);
       const verified = result.data.postcheck?.ok !== false;
       notify(
         verified ? 'success' : 'info',
         verified ? '已同步到蓝奏云' : '已同步到蓝奏云（校验未通过）',
-        result.data.fileName + cloudMergeNote(result.data.merge) + cloudCheckNote(result.data)
+        result.data.fileName + cloudMergeNote(result.data.merge) + cloudLocalSyncNote(result.data) + cloudCheckNote(result.data)
       );
       await refreshCloudStatus();
     } catch (err) {
@@ -807,11 +827,12 @@ export function App() {
           onBackedUp={(result) => {
             setCloudModalMode(null);
             void refreshCloudStatus();
+            if (result.snapshot) applySnapshot(result.snapshot);
             const verified = result.postcheck?.ok !== false;
             notify(
               verified ? 'success' : 'info',
               verified ? '已同步到蓝奏云' : '已同步到蓝奏云（校验未通过）',
-              result.fileName + (result.folderCreated ? ' · 已创建 ' + result.folder : '') + cloudMergeNote(result.merge) + cloudCheckNote(result)
+              result.fileName + (result.folderCreated ? ' · 已创建 ' + result.folder : '') + cloudMergeNote(result.merge) + cloudLocalSyncNote(result) + cloudCheckNote(result)
             );
           }}
           onRestored={(result) => {

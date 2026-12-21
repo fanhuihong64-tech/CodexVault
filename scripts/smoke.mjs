@@ -51,9 +51,13 @@ const codexSmokeLog = join(codexLogDir, 'codex-desktop-smoke.log');
 await writeFile(
   codexSmokeLog,
   [
+    '2026-12-17T08:00:00.500Z info [AppServerConnection] app_server_connection.state_changed cause=post_initialize_connection_state hostId=durable next=connected previous=connecting',
     '2026-12-17T08:00:01.000Z info [App] started',
+    '2026-12-17T08:00:01.600Z warning [AppServerConnection] app_server_connection.connection_failed_before_ready hostId=durable errorMessage="Client network socket disconnected before secure TLS connection was established"',
+    '2026-12-17T08:00:01.700Z info [AppServerConnection] app_server_connection.reconnect_scheduled hostId=durable reconnectAttempt=1',
     '2026-12-17T08:00:02.000Z error [AppServer] websocket closed code=1006 token=sk-smoke-secret-1234567890',
     '2026-12-17T08:00:03.000Z fatal [Runtime] worker crashed unexpectedly',
+    '2026-12-17T08:00:03.500Z info [AppServerConnection] app_server_connection.reconnect_scheduled hostId=durable reconnectAttempt=2',
     '2026-12-17T08:00:04.000Z warn [App] slow response'
   ].join('\n') + '\n',
   'utf8'
@@ -287,12 +291,16 @@ try {
   await shot(page, '05-accounts-overview.png');
 
   // 4b. Codex error details + one-click cleanup (shared diagnostics resource)
-  await page.waitForSelector('.system-bar__error--action', { timeout: 15_000 });
+  await page.waitForSelector('.system-bar__error--action:not(.system-bar__reconnect)', { timeout: 15_000 });
   check(
     'overview surfaces Codex error count from Codex logs',
-    (await page.locator('.system-bar__error--action').innerText()).replace(/\s+/g, ' ').includes('Codex 报错 2 条')
+    (await page.locator('.system-bar__error--action:not(.system-bar__reconnect)').innerText()).replace(/\s+/g, ' ').includes('Codex 报错 2 条')
   );
-  await page.locator('.system-bar__error--action').click();
+  check(
+    'overview surfaces repeated Codex reconnect loop',
+    (await page.locator('.system-bar__reconnect').innerText()).replace(/\s+/g, ' ').includes('Codex 反复重连 2 次')
+  );
+  await page.locator('.system-bar__error--action:not(.system-bar__reconnect)').click();
   await page.waitForSelector('#diagnostics-modal-title');
   const diagModalText = (await page.locator('.modal--diagnostics').innerText()).replace(/\s+/g, ' ');
   check(
@@ -301,6 +309,12 @@ try {
       diagModalText.includes('websocket closed') &&
       diagModalText.includes('worker crashed') &&
       diagModalText.includes('codex-desktop-smoke.log')
+  );
+  check(
+    'diagnostics modal shows reconnect loop banner with proxy repair action',
+    diagModalText.includes('Codex 反复重连 2 次') &&
+      diagModalText.includes('Client network socket disconnected before secure TLS connection was established') &&
+      diagModalText.includes('应用代理并重启 Codex')
   );
   check('diagnostics modal redacts sensitive tokens', !diagModalText.includes('sk-smoke-secret-1234567890'));
   await page.waitForTimeout(150);
@@ -316,7 +330,13 @@ try {
     { timeout: 10_000 }
   );
   const clearedModalText = (await page.locator('.modal--diagnostics').innerText()).replace(/\s+/g, ' ');
-  check('one-click clear removes Codex errors and app errors', clearedModalText.includes('未发现 Codex 报错') && !clearedModalText.includes('worker crashed'));
+  check(
+    'one-click clear removes Codex errors, reconnect banner and app errors',
+    clearedModalText.includes('未发现 Codex 报错') &&
+      !clearedModalText.includes('worker crashed') &&
+      !clearedModalText.includes('Codex 反复重连') &&
+      !clearedModalText.includes('应用代理并重启 Codex')
+  );
   await page.locator('.modal--diagnostics button', { hasText: '完成' }).click();
   await page.waitForSelector('#diagnostics-modal-title', { state: 'detached' });
   check('cleared diagnostics remove the overview error badge', (await page.locator('.system-bar__error--action').count()) === 0);
@@ -660,6 +680,8 @@ try {
       !backupRaw.includes(mock.batchCredentials[0].password) &&
       !backupRaw.includes('manual-access-token')
   );
+  const localPassRaw = await readFile(join(dataDir, 'backup-passphrase.enc'), 'utf8').catch(() => '');
+  check('local backup passphrase is remembered encrypted', localPassRaw.length > 0 && !localPassRaw.includes('vault-backup-2026'));
 
   const autoSwitch = page.getByRole('switch', { name: '额度预警自动切换' });
   if ((await autoSwitch.getAttribute('aria-checked')) !== 'true') await autoSwitch.click();
@@ -685,7 +707,7 @@ try {
   await page.locator('.sidebar .nav-item', { hasText: '设置' }).click();
   await page.waitForSelector('.settings-section');
   const settingsPageText = (await page.locator('.page-scroll').innerText()).replace(/\s+/g, ' ');
-  check('settings shows version 1.2.0 and developer Zaaaki', settingsPageText.includes('v1.2.0') && settingsPageText.includes('开发者 Zaaaki'));
+  check('settings shows version 1.3.0 and developer Zaaaki', settingsPageText.includes('v1.3.0') && settingsPageText.includes('开发者 Zaaaki'));
   check(
     'settings shows diagnostics section',
     settingsPageText.includes('诊断与报错') &&
@@ -695,22 +717,26 @@ try {
       settingsPageText.includes('一键清理')
   );
   check(
-    'settings exposes background token renewal and subscription detection toggles',
-    settingsPageText.includes('后台自动续期令牌') && settingsPageText.includes('自动检测订阅状态')
+    'settings exposes background token renewal, subscription detection and proxy repair toggles',
+    settingsPageText.includes('后台自动续期令牌') &&
+      settingsPageText.includes('自动检测订阅状态') &&
+      settingsPageText.includes('代理恢复后自动修复 Codex 连接')
   );
   const importCard = page.locator('.settings-section', { hasText: '备份与迁移' });
   await importCard.scrollIntoViewIfNeeded();
   await importCard.locator('button', { hasText: '导入账户' }).click();
   await page.waitForSelector('#backup-modal-title');
   const importModal = page.locator('.modal--small');
-  await importModal.getByPlaceholder('输入导出时设置的密码').fill('wrong-pass-999');
+  await importModal.getByPlaceholder('留空沿用已保存的备份密码').waitFor({ timeout: 10_000 });
+  const importPassInput = importModal.locator('input[type="password"]').first();
+  await importPassInput.fill('wrong-pass-999');
   await importModal.locator('button[type="submit"]').click();
   await page.locator('.modal--small .form-error').waitFor();
   check(
     'wrong backup passphrase is rejected',
     (await page.locator('.modal--small .form-error').innerText()).includes('备份密码错误或文件已损坏')
   );
-  await importModal.getByPlaceholder('输入导出时设置的密码').fill('vault-backup-2026');
+  await importPassInput.fill('');
   await importModal.locator('button[type="submit"]').click();
   await page.waitForSelector('#backup-modal-title', { state: 'detached', timeout: 20_000 });
   await page.locator('.toast--success', { hasText: '已导入账户备份' }).waitFor({ timeout: 15_000 });
@@ -807,9 +833,21 @@ try {
     'lanzou session and passphrase are stored encrypted',
     cloudConfigRaw.length > 0 && !cloudConfigRaw.includes(mockLanzou.password) && !cloudConfigRaw.includes('cloud-pass-2026')
   );
+  const cloudPassRaw = await readFile(join(dataDir, 'cloud', 'passphrase.enc'), 'utf8').catch(() => '');
+  check(
+    'cloud backup passphrase is remembered in an encrypted cloud-side store',
+    cloudPassRaw.length > 0 && !cloudPassRaw.includes('cloud-pass-2026') && !cloudPassRaw.includes(mockLanzou.password)
+  );
 
   await cloudCard.locator('button', { hasText: '备份到云端' }).click();
   await page.waitForSelector('#cloud-modal-title');
+  const secondCloudText = (await page.locator('.modal--cloud').innerText()).replace(/\s+/g, ' ');
+  check(
+    'connected cloud modal reuses the saved session and passphrase without password fields',
+    secondCloudText.includes('已保存登录会话与备份密码') &&
+      secondCloudText.includes('无需再次输入密码') &&
+      (await page.locator('.modal--cloud input').count()) === 0
+  );
   await page.locator('.modal--small button[type="submit"]').click();
   await page.waitForSelector('#cloud-modal-title', { state: 'detached', timeout: 45_000 });
   await page.locator('.toast--success', { hasText: '已备份到蓝奏云' }).waitFor({ timeout: 15_000 });
@@ -839,9 +877,13 @@ try {
   await cloudRestoreCard.locator('button', { hasText: '从云端恢复' }).click();
   await page.waitForSelector('#cloud-modal-title');
   const restoreCloudModal = page.locator('.modal--small');
+  const restoreModalText = (await restoreCloudModal.innerText()).replace(/\s+/g, ' ');
   check(
-    'cloud restore form is prefilled from the saved session',
-    (await restoreCloudModal.getByPlaceholder('用户名 / 账号').inputValue()) === mockLanzou.username
+    'cloud restore modal reuses the saved session and passphrase without password prompts',
+    restoreModalText.includes('已保存登录会话与备份密码') &&
+      restoreModalText.includes('无需再次输入密码') &&
+      (await restoreCloudModal.locator('input').count()) === 0 &&
+      (await restoreCloudModal.locator('button[type="submit"]').innerText()).includes('从云端拉取')
   );
   await restoreCloudModal.locator('button[type="submit"]').click();
   const restoreToast = page.locator('.toast--success', { hasText: '已从云端恢复' });
@@ -913,10 +955,17 @@ try {
   await page.locator('.toast--success', { hasText: '已同步到蓝奏云' }).waitFor({ timeout: 60_000 });
   const mergeToast = (await page.locator('.toast--success', { hasText: '已同步到蓝奏云' }).innerText()).replace(/\s+/g, ' ');
   check(
-    'cloud upload merges and deduplicates accounts missing locally',
-    mergeToast.includes('合并云端 1 个账户') && mergeToast.includes('前后校验通过') && mockLanzou.files.length === 4 && mockLanzou.counts.upload === 4 && mockLanzou.counts.download === 8
+    'cloud upload merges cloud-only accounts and syncs them back into the vault',
+    mergeToast.includes('合并云端 1 个账户') &&
+      mergeToast.includes('同步回本机 1 个账户') &&
+      mergeToast.includes('前后校验通过') &&
+      mockLanzou.files.length === 4 &&
+      mockLanzou.counts.upload === 4 &&
+      mockLanzou.counts.download === 8
   );
   await dismissToasts(page);
+  await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 5, undefined, { timeout: 15_000 });
+  check('cloud sync imports the account missing locally', (await page.locator('.overview-row').count()) === 5);
   await page.waitForFunction(() => document.querySelector('.cloud-card')?.textContent?.includes('4 份备份'), undefined, { timeout: 10_000 });
   await page.locator('.cloud-card button', { hasText: '云端恢复' }).click();
   await page.waitForSelector('#cloud-modal-title');
@@ -934,9 +983,9 @@ try {
   const mergedRestoreToast = (await page.locator('.toast--success', { hasText: '已从云端恢复' }).innerText()).replace(/\s+/g, ' ');
   check(
     'merged cloud backup restores the account from the other device without duplicates',
-    mergedRestoreToast.includes('新增 1 个，更新 4 个') && mockLanzou.counts.download === 9 && mockLanzou.counts.login === 1
+    mergedRestoreToast.includes('新增 0 个，更新 5 个') && mockLanzou.counts.download === 9 && mockLanzou.counts.login === 1
   );
-  await closeReport(page, ['新增 1 个凭证', '登录号', '含 2FA']);
+  await closeReport(page, ['新增 0 个凭证', '更新 5 个账户']);
   await dismissToasts(page);
   await page.waitForFunction(() => document.querySelectorAll('.overview-row').length === 5, undefined, { timeout: 15_000 });
 
@@ -994,9 +1043,15 @@ try {
       (await pullModal.locator('.cloud-mode-tabs .segmented__item', { hasText: '备份到云端' }).count()) === 1 &&
       (await pullModal.locator('button[type="submit"]').innerText()).includes('登录并拉取')
   );
+  const pullModalText = (await pullModal.innerText()).replace(/\s+/g, ' ');
+  check(
+    'login-and-pull modal keeps the saved backup passphrase and asks only for Lanzou login',
+    pullModalText.includes('已保存备份密码') &&
+      pullModalText.includes('无需再次输入备份密码') &&
+      (await pullModal.getByPlaceholder('至少 8 位，用于解密云端备份').count()) === 0
+  );
   await pullModal.getByPlaceholder('用户名 / 账号').fill(mockLanzou.username);
   await pullModal.getByPlaceholder('蓝奏云登录密码').fill(mockLanzou.password);
-  await pullModal.getByPlaceholder('至少 8 位，用于解密云端备份').fill('cloud-pass-2026');
   await page.waitForTimeout(150);
   await shot(page, '26-cloud-login-pull.png');
   const pullLoginCountBefore = mockLanzou.counts.login;

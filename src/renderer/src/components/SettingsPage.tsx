@@ -247,6 +247,17 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
             </div>
             <div className="setting-row">
               <div className="setting-row__text">
+                <strong>代理恢复后自动修复 Codex 连接</strong>
+              </div>
+              <Toggle
+                checked={settings.autoRepairCodexNetwork !== false}
+                onChange={() => void update({ autoRepairCodexNetwork: !(settings.autoRepairCodexNetwork !== false) })}
+                disabled={saving}
+                label="代理恢复后自动修复 Codex 连接"
+              />
+            </div>
+            <div className="setting-row">
+              <div className="setting-row__text">
                 <strong>关闭窗口后留在托盘</strong>
               </div>
               <Toggle
@@ -479,17 +490,27 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
           onBackedUp={(result) => {
             setCloudMode(null);
             void refreshCloud();
+            if (result.snapshot) onApplySnapshot(result.snapshot);
             const verified = result.postcheck?.ok !== false;
             const mergeNote = result.merge?.merged
               ? result.merge.addedFromCloud > 0
                 ? ' · 合并云端 ' + result.merge.addedFromCloud + ' 个账户'
                 : ' · 云端共 ' + result.merge.total + ' 个账户'
               : '';
+            const syncNote = result.localSync
+              ? result.localSync.importedCount > 0
+                ? ' · 同步回本机 ' + result.localSync.importedCount + ' 个账户'
+                : result.localSync.updatedCount > 0
+                  ? ' · 更新本机 ' + result.localSync.updatedCount + ' 个账户'
+                  : ''
+              : result.localSyncError
+                ? ' · 本机同步未完成'
+                : '';
             const checkNote = result.precheck && result.postcheck ? (result.postcheck.ok ? ' · 前后校验通过' : ' · 校验未通过') : '';
             onNotify(
               verified ? 'success' : 'info',
               verified ? '已备份到蓝奏云' : '已备份到蓝奏云（校验未通过）',
-              result.fileName + (result.folderCreated ? ' · 已创建 ' + result.folder : '') + mergeNote + checkNote
+              result.fileName + (result.folderCreated ? ' · 已创建 ' + result.folder : '') + mergeNote + syncNote + checkNote
             );
           }}
           onRestored={(result) => {

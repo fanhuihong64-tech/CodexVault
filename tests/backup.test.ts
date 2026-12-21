@@ -16,7 +16,8 @@ function makePayload(): BackupPayload {
       autoSwitchOnLowQuota: true,
       autoSwitchThreshold: 20,
       autoRenewTokens: true,
-      autoCheckSubscription: true
+      autoCheckSubscription: true,
+      autoRepairCodexNetwork: true
     },
     accounts: [
       {

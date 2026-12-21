@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
 import { basename, join } from 'node:path';
-import type { CodexErrorEntry, DiagnosticEntry, DiagnosticsSummary } from '../../shared/types';
+import type { CodexErrorEntry, CodexReconnectSummary, DiagnosticEntry, DiagnosticsSummary } from '../../shared/types';
 
 const MAX_APP_ENTRIES = 80;
 const MAX_FILE_BYTES = 512 * 1024;
@@ -115,19 +115,35 @@ function tailOf(text: string, maxBytes: number): string {
  * Scans the newest Codex desktop logs under %LOCALAPPDATA%\Codex\Logs for error/fatal entries.
  * Errors at or before sinceIso are acknowledged/cleared and excluded from counts and details.
  */
+function emptyReconnectSummary(): CodexReconnectSummary {
+  return { count: 0, active: false };
+}
+
+function lineTimestamp(line: string): { iso: string; ms: number } | null {
+  const match = /^(\d{4}-\d{2}-\d{2}T\S+)/.exec(line);
+  if (!match) return null;
+  const ms = Date.parse(match[1]);
+  return Number.isFinite(ms) ? { iso: match[1], ms } : null;
+}
+
+function extractQuoted(line: string, key: string): string | undefined {
+  const match = new RegExp(key + '="([^"]+)"').exec(line);
+  return match?.[1] ? redactDiagnosticText(match[1]).slice(0, 300) : undefined;
+}
+
 export async function scanCodexLogs(
   env: NodeJS.ProcessEnv = process.env,
   limit = MAX_ERRORS,
   sinceIso?: string
-): Promise<{ available: boolean; errorCount: number; errors: CodexErrorEntry[] }> {
+): Promise<{ available: boolean; errorCount: number; errors: CodexErrorEntry[]; reconnects: CodexReconnectSummary }> {
   const local = env.LOCALAPPDATA?.trim();
-  if (!local) return { available: false, errorCount: 0, errors: [] };
+  if (!local) return { available: false, errorCount: 0, errors: [], reconnects: emptyReconnectSummary() };
   const root = join(local, 'Codex', 'Logs');
   try {
     const stat = await fs.stat(root);
-    if (!stat.isDirectory()) return { available: false, errorCount: 0, errors: [] };
+    if (!stat.isDirectory()) return { available: false, errorCount: 0, errors: [], reconnects: emptyReconnectSummary() };
   } catch {
-    return { available: false, errorCount: 0, errors: [] };
+    return { available: false, errorCount: 0, errors: [], reconnects: emptyReconnectSummary() };
   }
   const sinceMs = sinceIso ? Date.parse(sinceIso) : NaN;
   const files = await collectLogFiles(root);
@@ -145,6 +161,20 @@ export async function scanCodexLogs(
   let errorCount = 0;
   const collected: CodexErrorEntry[] = [];
   const levelPattern = /^(\d{4}-\d{2}-\d{2}T\S+)\s+(error|fatal|critical|crit)\b\s*(.*)$/i;
+  let scheduledCount = 0;
+  let websocketErrorCount = 0;
+  const reconnectState: {
+    lastAt: { iso: string; ms: number } | null;
+    lastMessage?: string;
+    lastConnectedAt: { iso: string; ms: number } | null;
+  } = { lastAt: null, lastConnectedAt: null };
+  const noteReconnect = (time: { iso: string; ms: number } | null, message?: string): void => {
+    if (!time) return;
+    if (!reconnectState.lastAt || time.ms >= reconnectState.lastAt.ms) {
+      reconnectState.lastAt = time;
+      if (message) reconnectState.lastMessage = message;
+    }
+  };
   for (const item of newest) {
     let text = '';
     try {
@@ -154,6 +184,28 @@ export async function scanCodexLogs(
     }
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
+      if (!line) continue;
+      const time = lineTimestamp(line);
+      const beforeBaseline = time && Number.isFinite(sinceMs) && time.ms <= sinceMs;
+      if (time && !beforeBaseline) {
+        // Durable app-server reconnect telemetry: count scheduled reconnect cycles (one per failed attempt).
+        if (line.includes('app_server_connection.reconnect_scheduled')) {
+          scheduledCount += 1;
+          noteReconnect(time);
+        } else if (line.includes('app_server_connection.websocket_error')) {
+          websocketErrorCount += 1;
+          const msg = extractQuoted(line, 'message');
+          noteReconnect(time, msg ?? 'Codex 远程连接失败');
+        } else if (line.includes('connection_failed_before_ready')) {
+          const msg = extractQuoted(line, 'errorMessage') ?? extractQuoted(line, 'message');
+          noteReconnect(time, msg);
+        }
+        if (line.includes('next=connected') && line.includes('hostId=durable')) {
+          if (!reconnectState.lastConnectedAt || time.ms >= reconnectState.lastConnectedAt.ms) {
+            reconnectState.lastConnectedAt = time;
+          }
+        }
+      }
       const match = levelPattern.exec(line);
       if (!match) continue;
       const atMs = Date.parse(match[1]);
@@ -174,7 +226,28 @@ export async function scanCodexLogs(
   }
   collected.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
   const errors = collected.slice(0, limit);
-  return { available: true, errorCount, errors };
+  const reconnectCount = Math.max(scheduledCount, websocketErrorCount);
+  const lastAt = reconnectState.lastAt;
+  const lastConnectedAt = reconnectState.lastConnectedAt;
+  const reconnects: CodexReconnectSummary = {
+    count: reconnectCount,
+    active: reconnectCount > 0 && (!lastConnectedAt || (lastAt !== null && lastAt.ms > lastConnectedAt.ms))
+  };
+  if (lastAt) {
+    reconnects.lastAt = lastAt.iso;
+    if (reconnectState.lastMessage) reconnects.lastMessage = reconnectState.lastMessage;
+  }
+  if (lastConnectedAt) reconnects.lastConnectedAt = lastConnectedAt.iso;
+  return { available: true, errorCount, errors, reconnects };
+}
+
+/** Latest durable-host reconnect state only (used by the background proxy guard). */
+export async function readCodexReconnectState(
+  env: NodeJS.ProcessEnv = process.env,
+  sinceIso?: string
+): Promise<CodexReconnectSummary> {
+  const scanned = await scanCodexLogs(env, 1, sinceIso);
+  return scanned.reconnects;
 }
 
 export async function getDiagnosticsSummary(dataDir: string, env: NodeJS.ProcessEnv = process.env): Promise<DiagnosticsSummary> {
@@ -186,6 +259,7 @@ export async function getDiagnosticsSummary(dataDir: string, env: NodeJS.Process
     codexLogAvailable: codex.available,
     codexErrorCount: codex.errorCount,
     codexErrors: codex.errors,
+    codexReconnects: codex.reconnects,
     appErrors,
     logFile: diagnosticsLogPath(dataDir)
   };

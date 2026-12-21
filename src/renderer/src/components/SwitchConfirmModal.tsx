@@ -254,7 +254,7 @@ export function SwitchConfirmModal({
             <RefreshCw size={13} className="spin" />
             <span>正在检查目标额度</span>
           </div>
-        ) : target.status === 'reauth' ? (
+        ) : target.needsRelogin ? (
           <div className="notice notice--warn switch-warning">
             <AlertTriangle size={15} />
             <span>目标凭证已失效，需要重新登录后再切换。</span>

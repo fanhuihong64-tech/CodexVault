@@ -31,11 +31,15 @@ export interface ProcessLaunchResult {
   path?: string;
   error?: string;
   method?: 'exe' | 'shortcut' | 'appid' | 'open';
+  /** True when the spawned process received the injected environment (only direct .exe launches can). */
+  envApplied?: boolean;
 }
 
 export interface LaunchCodexOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  /** Environment for the spawned Codex process (e.g. proxy variables). Direct .exe launches inherit it. */
+  childEnv?: NodeJS.ProcessEnv;
 }
 
 const CODEX_NAME = /^(codex|chatgpt)(\.exe)?$/i;
@@ -270,7 +274,11 @@ export async function closeCodexProcesses(
   return { closed, failed, paths };
 }
 
-function spawnDetached(exe: string, args: string[], options: { windowsVerbatimArguments?: boolean } = {}): Promise<{ ok: boolean; error?: string }> {
+function spawnDetached(
+  exe: string,
+  args: string[],
+  options: { windowsVerbatimArguments?: boolean; env?: NodeJS.ProcessEnv } = {}
+): Promise<{ ok: boolean; error?: string }> {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (ok: boolean, error?: string): void => {
@@ -287,7 +295,8 @@ function spawnDetached(exe: string, args: string[], options: { windowsVerbatimAr
         detached: true,
         stdio: 'ignore',
         windowsHide: options.windowsVerbatimArguments ? true : false,
-        ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {})
+        ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+        ...(options.env ? { env: options.env } : {})
       });
     } catch (err) {
       resolve({ ok: false, error: err instanceof Error ? err.message : '启动失败' });
@@ -410,18 +419,21 @@ export async function launchCodexApp(
 ): Promise<ProcessLaunchResult> {
   const platform = options.platform ?? process.platform;
   const env = options.env ?? process.env;
+  const childEnv = options.childEnv;
   if (platform === 'win32') {
     const candidates = windowsLaunchCandidates(preferredPath, env);
     let lastError: string | undefined;
     for (const candidate of candidates) {
       const lower = candidate.toLowerCase();
       if (lower.endsWith('.exe') && existsSync(candidate)) {
-        const spawned = await spawnDetached(candidate, []);
+        const spawned = await spawnDetached(candidate, [], childEnv ? { env: childEnv } : {});
         if (!spawned.ok) {
           lastError = spawned.error;
           continue;
         }
-        if (await waitForRunning('win32', 6500)) return { launched: true, path: candidate, method: 'exe' };
+        if (await waitForRunning('win32', 6500)) {
+          return { launched: true, path: candidate, method: 'exe', ...(childEnv ? { envApplied: true } : {}) };
+        }
         lastError = 'Codex 启动超时';
         break;
       }
@@ -430,7 +442,8 @@ export async function launchCodexApp(
       const shortcut = candidates.find((candidate) => candidate.toLowerCase().endsWith('.lnk') && existsSync(candidate));
       if (shortcut) {
         const spawned = await spawnDetached('cmd.exe', ['/d', '/c', 'start', '""', '"' + shortcut + '"'], {
-          windowsVerbatimArguments: true
+          windowsVerbatimArguments: true,
+          ...(childEnv ? { env: childEnv } : {})
         });
         if (spawned.ok && (await waitForRunning('win32', 6500))) return { launched: true, path: shortcut, method: 'shortcut' };
         if (!spawned.ok) lastError = spawned.error;
