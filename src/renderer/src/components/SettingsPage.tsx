@@ -258,6 +258,28 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
             </div>
             <div className="setting-row">
               <div className="setting-row__text">
+                <strong>代理异常时自动重新打开代理</strong>
+              </div>
+              <Toggle
+                checked={settings.autoRestartProxy !== false}
+                onChange={() => void update({ autoRestartProxy: !(settings.autoRestartProxy !== false) })}
+                disabled={saving}
+                label="代理异常时自动重新打开代理"
+              />
+            </div>
+            <div className="setting-row">
+              <div className="setting-row__text">
+                <strong>为所有 Codex 启动方式写入用户级代理环境变量</strong>
+              </div>
+              <Toggle
+                checked={settings.codexGlobalProxyEnv !== false}
+                onChange={() => void update({ codexGlobalProxyEnv: !(settings.codexGlobalProxyEnv !== false) })}
+                disabled={saving}
+                label="为所有 Codex 启动方式写入用户级代理环境变量"
+              />
+            </div>
+            <div className="setting-row">
+              <div className="setting-row__text">
                 <strong>关闭窗口后留在托盘</strong>
               </div>
               <Toggle

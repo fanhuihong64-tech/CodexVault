@@ -206,7 +206,9 @@ function sanitizeSettings(raw: unknown): Settings | undefined {
     'autoSwitchOnLowQuota',
     'autoRenewTokens',
     'autoCheckSubscription',
-    'autoRepairCodexNetwork'
+    'autoRepairCodexNetwork',
+    'autoRestartProxy',
+    'codexGlobalProxyEnv'
   ] as const) {
     if (typeof raw[key] === 'boolean') settings[key] = raw[key] as boolean;
   }

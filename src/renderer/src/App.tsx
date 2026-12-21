@@ -8,6 +8,7 @@ import type {
   CloudStatus,
   DiagnosticsSummary,
   LoginResult,
+  NetworkHealthSnapshot,
   NetworkStatus,
   RestoreAccountSummary,
   SwitchProgressEvent,
@@ -25,6 +26,7 @@ import { DiagnosticsModal } from './components/DiagnosticsModal';
 import { AdaptiveEngine } from './lib/adaptive-engine';
 import { ProgressiveLoader } from './lib/async-data';
 import { diagnosticsResource } from './lib/diagnostics-resource';
+import { networkResource } from './lib/network-resource';
 import { accountDisplayName } from './lib/format';
 import logoUrl from './assets/logo.svg';
 
@@ -166,8 +168,16 @@ export function App() {
       if (event.type === 'auto-repaired') notify('success', 'Codex 连接已自动修复', event.message);
       else if (event.type === 'needs-repair') notify('info', 'Codex 连接需要修复', event.message);
       else if (event.type === 'proxy-down') notify('info', '系统代理未启动', event.message);
-      else if (event.type === 'proxy-recovered') notify('success', '系统代理已恢复', event.message);
+      else if (event.type === 'proxy-degraded') notify('info', '代理链路异常', event.message);
+      else if (event.type === 'proxy-recovered' || event.type === 'recovered') notify('success', '网络已恢复', event.message);
+      else if (event.type === 'proxy-restarting') notify('info', '正在重新打开代理', event.message);
+      else if (event.type === 'proxy-restarted') notify('success', '代理已重新打开', event.message);
+      else if (event.type === 'proxy-restart-failed') notify('error', '重新打开代理失败', event.message);
+      else if (event.type === 'dns-flushed') notify('info', 'DNS 缓存已刷新', event.message);
+      else if (event.type === 'upstream-flap') notify('info', '上游波动', event.message);
+      else if (event.type === 'user-env-synced') notify('info', '用户级代理环境变量已更新', event.message);
       void diagnosticsResource.load();
+      void networkResource.load();
     });
     return () => {
       offSnapshot();
@@ -200,6 +210,14 @@ export function App() {
     return diagnosticsResource.subscribe((state) => setDiagnostics(state.data ?? null));
   }, []);
 
+  const [networkHealthState, setNetworkHealthState] = useState(networkResource.getState());
+  const [networkHealthBusy, setNetworkHealthBusy] = useState<'cleanup' | 'proxy' | 'repair' | null>(null);
+
+  useEffect(() => {
+    setNetworkHealthState(networkResource.getState());
+    return networkResource.subscribe(setNetworkHealthState);
+  }, []);
+
   useEffect(() => {
     const engine = new AdaptiveEngine();
     engine.start();
@@ -214,6 +232,10 @@ export function App() {
       {
         id: 'diagnostics',
         run: () => diagnosticsResource.load()
+      },
+      {
+        id: 'network-health',
+        run: () => networkResource.load()
       }
     ]);
     void loader.run();
@@ -234,6 +256,66 @@ export function App() {
       offNetwork();
     };
   }, []);
+
+  const handleNetworkRecheck = useCallback((): void => {
+    void networkResource.load();
+  }, []);
+
+  const handleNetworkCleanup = useCallback(async (): Promise<void> => {
+    if (networkHealthBusy) return;
+    setNetworkHealthBusy('cleanup');
+    try {
+      const result = await window.codexvault.networkCleanup();
+      if (!result.ok) {
+        notify('error', '清理网络残留失败', result.error);
+        return;
+      }
+      networkResource.setData(result.data.snapshot);
+      notify(result.data.ok ? 'success' : 'info', result.data.ok ? '已清理网络残留' : '已执行清理，但仍有问题', result.data.message);
+    } catch (err) {
+      notify('error', '清理网络残留失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setNetworkHealthBusy(null);
+    }
+  }, [networkHealthBusy, notify]);
+
+  const handleNetworkRestartProxy = useCallback(async (): Promise<void> => {
+    if (networkHealthBusy) return;
+    setNetworkHealthBusy('proxy');
+    try {
+      const result = await window.codexvault.networkRestartProxy();
+      if (!result.ok) {
+        notify('error', '重新打开代理失败', result.error);
+        return;
+      }
+      networkResource.setData(result.data.snapshot);
+      notify(result.data.ok ? 'success' : 'error', result.data.ok ? '代理已重新打开' : '重新打开代理失败', result.data.message);
+    } catch (err) {
+      notify('error', '重新打开代理失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setNetworkHealthBusy(null);
+    }
+  }, [networkHealthBusy, notify]);
+
+  const handleNetworkRepairCodex = useCallback(async (): Promise<void> => {
+    if (networkHealthBusy) return;
+    setNetworkHealthBusy('repair');
+    try {
+      const result = await window.codexvault.repairCodexNetwork();
+      if (!result.ok) {
+        notify('error', '修复 Codex 连接失败', result.error);
+        return;
+      }
+      applySnapshot(result.data.snapshot);
+      notify('success', '已应用系统代理', result.data.message);
+    } catch (err) {
+      notify('error', '修复 Codex 连接失败', err instanceof Error ? err.message : undefined);
+    } finally {
+      setNetworkHealthBusy(null);
+      void networkResource.load();
+      void diagnosticsResource.load();
+    }
+  }, [applySnapshot, networkHealthBusy, notify]);
 
   const accounts = snapshot?.accounts ?? [];
   const effectiveSelectedId =
@@ -726,6 +808,14 @@ export function App() {
                 network={network}
                 networkBusy={networkBusy}
                 onCheckNetwork={() => void handleCheckNetwork()}
+                networkHealth={networkHealthState.data ?? null}
+                networkHealthLoading={networkHealthState.loading || networkHealthState.refreshing}
+                networkHealthBusy={networkHealthBusy}
+                onNetworkRecheck={handleNetworkRecheck}
+                onNetworkCleanup={() => void handleNetworkCleanup()}
+                onNetworkRestartProxy={() => void handleNetworkRestartProxy()}
+                onNetworkRepairCodex={() => void handleNetworkRepairCodex()}
+                onNotify={notify}
                 codexBusy={codexBusy}
                 onOpenCodex={() => void handleOpenCodex()}
                 onCloseCodex={() => void handleCloseCodex()}

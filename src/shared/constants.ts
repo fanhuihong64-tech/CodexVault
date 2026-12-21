@@ -36,6 +36,9 @@ export const IPC = {
   codexRepairNetwork: 'codex:repair-network',
   networkStatus: 'network:status',
   networkCheck: 'network:check',
+  networkProbe: 'network:probe',
+  networkCleanup: 'network:cleanup',
+  networkRestartProxy: 'network:restart-proxy',
   networkStatusEvent: 'network:updated',
   codexNetworkEvent: 'codex:network-event',
   updateSettings: 'vault:update-settings',
@@ -55,7 +58,9 @@ export const DEFAULT_SETTINGS = {
   autoSwitchThreshold: 15,
   autoRenewTokens: true,
   autoCheckSubscription: true,
-  autoRepairCodexNetwork: true
+  autoRepairCodexNetwork: true,
+  autoRestartProxy: true,
+  codexGlobalProxyEnv: true
 } as const;
 
 export const USAGE_PAGE_URL = 'https://chatgpt.com/codex/settings/usage';

@@ -452,3 +452,63 @@
 - 打包后的 exe 冒烟：- 打包后的 `dist/win-unpacked/CodexVault.exe`（v1.3.0）冒烟 152 项通过（两次复测，0 页面/控制台错误，私有内存 280–292 MB / 4 进程：280 / 292 MB，workingSet 602–610 MB）；`app.asar` 已核对版本 1.3.0、作者 Zaaaki，主进程包含 `repairCodexNetwork / CodexNetworkGuard / mergeCloudAccounts / BackupPassphraseStore / resolveCodexLaunchConfig`，渲染层包含「Codex 反复重连 / 应用代理并重启 Codex / 已保存登录会话与备份密码 / 无需再次输入备份密码 / 需重新登录 / 代理恢复后自动修复 Codex 连接 / 同步回本机」；保留 `await import("node:sqlite")` 动态导入；最终哈希见 README「安装与交付物」。。
 - 真实环境：见 18.3 真实启动验证；本地导入、云端双向回写与断开免密直拉由单元测试与 mock 冒烟覆盖，未用真实蓝奏云账号复测（上一轮真实账号验证了登录、上传与恢复）。
 
+## 19. 第十版（v1.4.0）：首页网络健康、归因与 Codex 网络自调整优化架构
+
+### 19.1 背景与范围
+
+- v1.3.0 解决了「Codex 不走代理」这一层（启动注入 + 代理恢复后自动修复）。v1.4.0 面向「代理已经修了，仍然重连」的场景：先独立验证代理链路本身，再归因到代理 / DNS / Codex 进程 / 上游，并给出可视化与分级修复。
+- 范围：分层探测与归因、首页「网络健康」卡片与波动趋势、代理进程自动重启、DNS 刷新、一键清理网络残留、用户级代理环境变量（默认开启）、自调整守护状态机。
+- 用户决策：清理范围 = DNS + 本应用状态 + 重启代理核心（不含系统级重置）；代理异常时守护自动重启（可关）；用户级环境变量提供并默认开启；一次性全部实现。
+
+### 19.2 分层探测与归因（network-probe.ts）
+
+- `runNetworkProbe`：系统代理（环境变量 → Windows 注册表 → macOS `scutil`，`proxyOverride` 可强制）→ 端口 TCP 可达 → 端口归属进程（Windows PowerShell `Get-NetTCPConnection + Get-CimInstance`，POSIX `lsof + ps`）→ 并行执行 DNS 查询与「经代理访问 Codex 后端」→ 仅在未配置代理或代理路径失败时再执行直连对照。
+- `requestStatus` 使用显式 `https.Agent({ proxyEnv })`（代理路径）或 `proxyEnv: { NO_PROXY: '*', HTTPS_PROXY: '', HTTP_PROXY: '' }`（直连），任何 HTTP 响应即视为可达；实测（Node 24）：显式代理返回 401、直连超时，且即使进程环境含 `NODE_USE_ENV_PROXY=1` 也不会串扰。
+- `classifyNetwork` 纯函数归因：`direct-ok` / `no-proxy` / `proxy-down` / `dns` / `proxy-upstream`（直连可用时建议临时关闭代理）/ `codex-reconnect`（代理链路正常但 Codex 仍在重连）/ `healthy`；每种给出 `severity / title / detail / advice`。`upstream-flap` 由守护在「带代理重启后仍重连」时判定。
+
+### 19.3 代理进程控制（proxy-process.ts）
+
+- `toOwnerRecord` 记录进程名、路径与原命令行参数（`tokenizeCommandLine` 处理带引号的 Windows 命令行），落盘 `logs/network-proxy.json`；探测在 2 分钟内复用缓存。
+- `restartProxyProcess`：① 进程存活则结束进程树并等待端口停止（3 s）；② 等待代理程序自行拉起（4 s）→ `respawned`；③ 否则按原命令行重新启动并等待端口恢复（12 s）→ `relaunched`；任一步失败返回明确原因。
+- 本机实测结构：端口 7890 归属 `D:\Program Files\FlClash\FlClashCore.exe`（由 `FlClashHelperService.exe` 启动，命令行含命名管道参数）。
+
+### 19.4 用户级代理环境变量（user-proxy-env.ts）
+
+- 写入 `HKCU\Environment` 的 `HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY=1 / NO_PROXY`（合并回环并剔除会抵消代理的 OpenAI / 通配排除项），随后通过 PowerShell `SendMessageTimeout(HWND_BROADCAST, WM_SETTINGCHANGE, "Environment")` 广播，使资源管理器启动的新进程继承。
+- 状态文件 `logs/user-proxy-env.json` 记录写入值与原始 `NO_PROXY`；关闭开关或系统代理关闭时仅删除 / 还原自己写入的值，不覆盖用户后续的手工修改。
+- 仅 Windows 支持；macOS / Linux 视为不支持并在界面提示。冒烟 / 测试通过 `CODEXVAULT_DISABLE_USER_ENV=1` 禁用。
+
+### 19.5 一键清理网络残留（network-cleanup.ts）
+
+- 步骤：刷新 DNS 缓存（Windows `ipconfig /flushdns`；macOS `dscacheutil -flushcache`；Linux `resolvectl flush-caches`）→ 重置 CodexVault 网络状态（`NetworkMonitor.reset()` + 守护缓存）→ 重新打开代理核心（未配置代理或测试模式时跳过）→ 重新探测；返回逐步结果与最新快照，不做系统级 Winsock / TCP-IP 重置。
+
+### 19.6 自调整守护（codex-network-guard.ts）
+
+- 健康时每 60 秒、异常时每 20 秒一次（启动 8 秒后首检），`probe → syncUserEnv（至少间隔 60 秒或开关变化时）→ 按归因分支`：
+  - `proxy-down`：`autoRestartProxy` 且冷却 / 频次允许 → 重启代理（事件 `proxy-restarting / proxy-restarted / proxy-restart-failed`），否则每分钟最多一次 `proxy-down` 提示；
+  - `proxy-upstream`：连续 2 次确认后重启代理，否则 `proxy-degraded`；
+  - `dns`：`autoRepairCodexNetwork` 且 10 分钟冷却 → 刷新 DNS（`dns-flushed`），否则提示手动清理；
+  - `codex-reconnect`：Codex 运行中、最近 5 分钟内且晚于忽略截止时间的重连失败连续 2 次确认 → 带代理环境重启（5 分钟冷却）；重启后 10 分钟内仍重连 → `upstream-flap` 并停止自动重启；自动修复关闭时只提示一次 `needs-repair`；
+  - `healthy / direct-ok`：从故障恢复时发 `recovered`。
+- 代理重启冷却 10 分钟、每小时最多 3 次；`noteRepair()` 让手动修复同步截止时间；`reset()` 供清理后清缓存。
+- 事件通过 `codex:network-event` 推送到渲染层（toast + 刷新网络健康与诊断），自动修复 / 代理重启成功时发系统通知并写诊断日志。
+
+### 19.7 首页网络健康卡片（NetworkHealthCard）
+
+- 三盏灯：代理（未配置 / 未启动 / 正常 + 归属进程）、Codex 通道（未运行 / 重连中 N 次 / 连接稳定）、上游（直连或经代理可达 + 延迟 / 不可达 + 错误）。
+- 结论区展示归因标题、详情与建议；趋势区按分钟渲染最近 60 分钟的正常 / 警告 / 异常柱与成功率；底部显示用户级环境变量与自动重启代理状态，并提供「应用代理并重启 Codex」「清理网络残留」（首次点击先要求二次确认，6 秒后自动取消）「重新打开代理」（测试模式或未配置代理时禁用）「复制诊断」。
+- 数据来自共享 `networkResource`（`network:probe`），动作分别调用 `network:cleanup`、`network:restart-proxy`、`codex:repair-network`，返回的快照直接写回共享缓存；网络守护事件到达时自动刷新。
+
+### 19.8 设置与 IPC
+
+- 设置新增 `autoRestartProxy`（默认 true，「代理异常时自动重新打开代理」）与 `codexGlobalProxyEnv`（默认 true，「为所有 Codex 启动方式写入用户级代理环境变量」），并进入加密备份清洗。
+- 新增 IPC：`network:probe`、`network:cleanup`、`network:restart-proxy`；`codex:network-event` 事件类型扩展为 `proxy-down / proxy-degraded / proxy-recovered / proxy-restarting / proxy-restarted / proxy-restart-failed / dns-flushed / needs-repair / auto-repaired / upstream-flap / recovered / user-env-synced`。
+- 测试开关：`CODEXVAULT_CODEX_BACKEND_URL`、`CODEXVAULT_PROXY_OVERRIDE`、`CODEXVAULT_DISABLE_PROXY_CONTROL`、`CODEXVAULT_DISABLE_USER_ENV`、`CODEXVAULT_SKIP_DNS_FLUSH`、`CODEXVAULT_NO_AUTO_START`。
+
+### 19.9 验证
+
+- `npm run typecheck` 通过；单元测试 25 个文件 165 条通过（新增 `network-probe` / `network-history` / `user-proxy-env` / `proxy-process` / `network-cleanup` 五个测试文件，守护测试重写为归因驱动）。
+- 源码冒烟 158 项通过、0 页面 / 控制台错误、27 张截图（新增 `27-network-health.png`）；私有内存 280 MB / 4 进程（workingSet 619 MB）。冒烟通过 `CODEXVAULT_PROXY_OVERRIDE=none` + mock 后端 + 禁用代理控制 / 用户环境变量 / DNS 刷新，保证不触碰真实代理与系统环境。
+- 打包后的 exe 冒烟：打包后的 `dist/win-unpacked/CodexVault.exe`（v1.4.0）冒烟 158 项通过（两次复测，0 页面 / 控制台错误，私有内存 293–296 MB / 4 进程：296 / 293 MB，workingSet 629–633 MB）；`app.asar` 已核对版本 1.4.0、作者 Zaaaki，主进程包含 `CodexNetworkGuard / runNetworkProbe / classifyNetwork / restartProxyProcess / applyUserProxyEnv / runNetworkCleanup / mergeCloudAccounts / repairCodexNetwork / BackupPassphraseStore / resolveCodexLaunchConfig`，渲染层包含「网络健康 / 清理网络残留 / 重新打开代理 / 代理异常时自动重新打开代理 / 为所有 Codex 启动方式写入用户级代理环境变量」；最终哈希见 README「安装与交付物」。首次打包因直连下载签名工具超时失败，改用系统代理（`HTTPS_PROXY=http://127.0.0.1:7890`）后成功。。
+- 真实环境：只读探测 `runNetworkProbe` 在本机返回 `cause=healthy`、代理 `http://127.0.0.1:7890`（windows、监听中）、归属进程 `FlClashCore.exe`（含原命令行）、DNS 正常、经代理 HTTP 401（约 3.1 s）、代理正常时跳过直连；端口归属进程识别、显式代理 / 直连探测语义、v1.3.0 的代理注入已在真实 Codex 上验证；v1.4.0 的代理自动重启、用户级环境变量写入与一键清理未在真实故障场景中触发验证（由单元测试与 mock 冒烟覆盖），以避免在开发过程中中断本机网络。
+

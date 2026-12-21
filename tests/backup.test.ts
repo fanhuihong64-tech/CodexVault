@@ -17,7 +17,9 @@ function makePayload(): BackupPayload {
       autoSwitchThreshold: 20,
       autoRenewTokens: true,
       autoCheckSubscription: true,
-      autoRepairCodexNetwork: true
+      autoRepairCodexNetwork: true,
+      autoRestartProxy: true,
+      codexGlobalProxyEnv: true
     },
     accounts: [
       {

@@ -6,7 +6,7 @@ const execFileAsync = promisify(execFile);
 
 export interface SystemProxyInfo {
   url: string;
-  source: 'env' | 'windows' | 'macos';
+  source: 'env' | 'windows' | 'macos' | 'override';
 }
 
 export interface CodexLaunchConfig {

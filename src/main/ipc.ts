@@ -10,6 +10,9 @@ import type {
   CloudBackupInput,
   CloudRestoreInput,
   LoginStartInput,
+  NetworkCleanupResult,
+  NetworkHealthSnapshot,
+  NetworkRestartProxyResult,
   PickedFile,
   Settings,
   VaultSnapshot
@@ -83,6 +86,11 @@ export interface RegisterIpcOptions {
   onSettingsChanged?: (snapshot: VaultSnapshot) => void;
   onCodexRepaired?: () => void;
   backupPassphrases?: BackupPassphraseStore;
+  networkHealth: {
+    probe: () => Promise<NetworkHealthSnapshot>;
+    cleanup: () => Promise<NetworkCleanupResult>;
+    restartProxy: () => Promise<NetworkRestartProxyResult>;
+  };
 }
 
 export function registerIpc(options: RegisterIpcOptions): void {
@@ -298,6 +306,12 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(IPC.networkStatus, () => network.getStatus());
 
   ipcMain.handle(IPC.networkCheck, () => network.checkNow());
+
+  ipcMain.handle(IPC.networkProbe, () => options.networkHealth.probe());
+
+  ipcMain.handle(IPC.networkCleanup, () => guard(() => options.networkHealth.cleanup()));
+
+  ipcMain.handle(IPC.networkRestartProxy, () => guard(() => options.networkHealth.restartProxy()));
 
   ipcMain.handle(IPC.resumeAction, (_event, id: unknown, action: unknown) =>
     guard(async () => {

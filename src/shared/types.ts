@@ -125,6 +125,10 @@ export interface Settings {
   autoRenewTokens: boolean;
   autoCheckSubscription: boolean;
   autoRepairCodexNetwork: boolean;
+  /** Restart the detected proxy process automatically when the system proxy stops working. */
+  autoRestartProxy: boolean;
+  /** Write user-level proxy environment variables so any Codex launch inherits them. */
+  codexGlobalProxyEnv: boolean;
 }
 
 export interface HistorySummary {
@@ -326,12 +330,139 @@ export interface NetworkStatus {
   proxy?: NetworkProxyStatus;
 }
 
-export type CodexNetworkGuardEventType = 'proxy-down' | 'proxy-recovered' | 'needs-repair' | 'auto-repaired';
+export type NetworkCause =
+  | 'healthy'
+  | 'direct-ok'
+  | 'no-proxy'
+  | 'proxy-down'
+  | 'proxy-upstream'
+  | 'dns'
+  | 'codex-reconnect'
+  | 'upstream-flap';
+
+export type NetworkSeverity = 'ok' | 'warn' | 'danger';
+
+export interface NetworkProxyOwner {
+  pid?: number;
+  name: string;
+  path?: string;
+  commandLine?: string;
+}
+
+export interface NetworkProbeResult {
+  checkedAt: string;
+  cause: NetworkCause;
+  severity: NetworkSeverity;
+  title: string;
+  detail: string;
+  advice: string;
+  target: string;
+  proxy: {
+    configured: boolean;
+    url?: string;
+    source?: string;
+    listening: boolean;
+    owner?: NetworkProxyOwner;
+  };
+  dns: { ok: boolean; addresses?: string[]; error?: string };
+  viaProxy: { ok: boolean; status?: number; latencyMs?: number; error?: string };
+  direct: { probed: boolean; ok: boolean; status?: number; latencyMs?: number; error?: string };
+  codex: {
+    running: boolean;
+    reconnectCount: number;
+    reconnectActive: boolean;
+    lastReconnectAt?: string;
+    lastReconnectMessage?: string;
+    lastConnectedAt?: string;
+  };
+}
+
+export interface NetworkHistoryEntry {
+  at: string;
+  cause: NetworkCause;
+  severity: NetworkSeverity;
+  proxyListening: boolean;
+  viaProxyOk: boolean;
+  viaProxyLatencyMs?: number;
+  directOk: boolean;
+  codexRunning: boolean;
+  reconnectCount: number;
+  reconnectActive: boolean;
+}
+
+export interface NetworkHistoryBucket {
+  start: string;
+  ok: number;
+  warn: number;
+  danger: number;
+}
+
+export interface NetworkHistorySummary {
+  windowMinutes: number;
+  total: number;
+  okRate: number;
+  byCause: Partial<Record<NetworkCause, number>>;
+  buckets: NetworkHistoryBucket[];
+  latest?: NetworkHistoryEntry;
+}
+
+export interface NetworkUserEnvState {
+  supported: boolean;
+  applied: boolean;
+  values: Record<string, string>;
+}
+
+export interface NetworkHealthSnapshot {
+  probe: NetworkProbeResult;
+  history: NetworkHistorySummary;
+  userEnv: NetworkUserEnvState;
+  proxyControlEnabled: boolean;
+  autoRestartProxy: boolean;
+  codexGlobalProxyEnv: boolean;
+}
+
+export type NetworkCleanupStepKey = 'dns' | 'app-state' | 'proxy' | 'recheck';
+
+export interface NetworkCleanupStep {
+  key: NetworkCleanupStepKey;
+  label: string;
+  ok: boolean;
+  skipped?: boolean;
+  detail?: string;
+}
+
+export interface NetworkCleanupResult {
+  ok: boolean;
+  message: string;
+  steps: NetworkCleanupStep[];
+  snapshot: NetworkHealthSnapshot;
+}
+
+export interface NetworkRestartProxyResult {
+  ok: boolean;
+  message: string;
+  snapshot: NetworkHealthSnapshot;
+}
+
+export type CodexNetworkGuardEventType =
+  | 'proxy-down'
+  | 'proxy-degraded'
+  | 'proxy-recovered'
+  | 'proxy-restarting'
+  | 'proxy-restarted'
+  | 'proxy-restart-failed'
+  | 'dns-flushed'
+  | 'needs-repair'
+  | 'auto-repaired'
+  | 'upstream-flap'
+  | 'recovered'
+  | 'user-env-synced';
 
 export interface CodexNetworkGuardEvent {
   type: CodexNetworkGuardEventType;
   message: string;
   proxyUrl?: string;
+  probe?: NetworkProbeResult;
 }
 
 export interface LocalCandidate {
@@ -664,4 +795,7 @@ export interface CodexVaultApi {
   onCloudProgress(callback: (event: CloudProgressEvent) => void): () => void;
   onNetworkStatus(callback: (status: NetworkStatus) => void): () => void;
   onCodexNetworkEvent(callback: (event: CodexNetworkGuardEvent) => void): () => void;
+  networkProbe(): Promise<NetworkHealthSnapshot>;
+  networkCleanup(): Promise<ApiResult<NetworkCleanupResult>>;
+  networkRestartProxy(): Promise<ApiResult<NetworkRestartProxyResult>>;
 }

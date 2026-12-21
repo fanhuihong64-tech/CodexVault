@@ -3,7 +3,15 @@ import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { APP_NAME, IPC } from '../shared/constants';
-import type { NetworkProxyStatus, QuotaWindow, VaultSnapshot } from '../shared/types';
+import type {
+  NetworkCleanupResult,
+  NetworkHealthSnapshot,
+  NetworkProbeResult,
+  NetworkProxyStatus,
+  NetworkRestartProxyResult,
+  QuotaWindow,
+  VaultSnapshot
+} from '../shared/types';
 import { isSafeExternalUrl, registerIpc } from './ipc';
 import { NetworkMonitor } from './vault/network-monitor';
 import { appendDiagnostic, readCodexReconnectState } from './vault/diagnostics';
@@ -11,6 +19,11 @@ import { BackgroundKeeper } from './vault/background-keeper';
 import { BackupPassphraseStore } from './vault/passphrase-store';
 import { CodexNetworkGuard } from './vault/codex-network-guard';
 import { checkTcpReachable, detectSystemProxy } from './vault/codex-proxy';
+import { captureProxyOwner, proxyPortOf, runNetworkProbe } from './vault/network-probe';
+import { appendNetworkHistory, readNetworkHistory, summarizeNetworkHistory, toHistoryEntry } from './vault/network-history';
+import { applyUserProxyEnv, clearUserProxyEnv, isUserEnvSupported, readUserProxyEnv } from './vault/user-proxy-env';
+import { readOwnerRecord, restartProxyProcess, toOwnerRecord, writeOwnerRecord, type ProxyOwnerRecord } from './vault/proxy-process';
+import { flushDnsCache, runNetworkCleanup } from './vault/network-cleanup';
 import { detectCodexProcesses } from './vault/process-detect';
 import { createElectronCrypto } from './vault/electron-crypto';
 import { CloudService } from './vault/cloud-service';
@@ -405,23 +418,138 @@ async function bootstrap(): Promise<void> {
   });
 
   backgroundKeeper = new BackgroundKeeper({ service, store });
+
+  const proxyControlEnabled = process.env.CODEXVAULT_DISABLE_PROXY_CONTROL !== '1';
+  const userEnvSupported = isUserEnvSupported(process.platform);
+  const userEnvEnabled = userEnvSupported && process.env.CODEXVAULT_DISABLE_USER_ENV !== '1';
+  const proxyOwnerPath = join(dataDir, 'logs', 'network-proxy.json');
+  const userEnvStatePath = join(dataDir, 'logs', 'user-proxy-env.json');
+  let cachedOwner: { record: ProxyOwnerRecord; at: number } | null = null;
+
+  const runProbe = async (): Promise<NetworkProbeResult> => {
+    const [codexRunning, reconnects] = await Promise.all([
+      detectCodexProcesses(process.platform)
+        .then((detection) => detection.running)
+        .catch(() => false),
+      readCodexReconnectState(process.env).catch(
+        (): { count: number; active: boolean; lastAt?: string; lastMessage?: string; lastConnectedAt?: string } => ({ count: 0, active: false })
+      )
+    ]);
+    const probe = await runNetworkProbe({
+      env: process.env,
+      platform: process.platform,
+      ...(process.env.CODEXVAULT_CODEX_BACKEND_URL ? { backendUrl: process.env.CODEXVAULT_CODEX_BACKEND_URL } : {}),
+      ...(process.env.CODEXVAULT_PROXY_OVERRIDE ? { proxyOverride: process.env.CODEXVAULT_PROXY_OVERRIDE } : {}),
+      captureOwner: async (port) => {
+        const nowMs = Date.now();
+        if (cachedOwner && nowMs - cachedOwner.at < 120_000) {
+          const cached = cachedOwner.record;
+          return { ...(cached.pid !== undefined ? { pid: cached.pid } : {}), name: cached.name, path: cached.path };
+        }
+        const owner = await captureProxyOwner(port, { platform: process.platform });
+        const record = owner ? toOwnerRecord(owner, new Date()) : undefined;
+        if (record) {
+          cachedOwner = { record, at: nowMs };
+          await writeOwnerRecord(proxyOwnerPath, record).catch(() => undefined);
+        }
+        return owner;
+      },
+      codex: {
+        running: codexRunning,
+        reconnects: {
+          count: reconnects.count,
+          active: reconnects.active,
+          ...(reconnects.lastAt ? { lastAt: reconnects.lastAt } : {}),
+          ...(reconnects.lastMessage ? { lastMessage: reconnects.lastMessage } : {}),
+          ...(reconnects.lastConnectedAt ? { lastConnectedAt: reconnects.lastConnectedAt } : {})
+        }
+      },
+      now: () => new Date()
+    });
+    await appendNetworkHistory(dataDir, toHistoryEntry(probe)).catch(() => undefined);
+    return probe;
+  };
+
+  const restartProxy = async (probe: NetworkProbeResult): Promise<{ ok: boolean; message: string }> => {
+    if (!proxyControlEnabled) return { ok: false, message: '代理控制已在测试模式下禁用。' };
+    const port = proxyPortOf(probe.proxy.url);
+    if (!probe.proxy.configured || !probe.proxy.url || !port) {
+      return { ok: false, message: '未检测到可用的系统 HTTP 代理，无法重新打开代理。' };
+    }
+    const owner =
+      (probe.proxy.owner ? toOwnerRecord(probe.proxy.owner, new Date()) : undefined) ??
+      (await readOwnerRecord(proxyOwnerPath).catch(() => undefined));
+    if (!owner) return { ok: false, message: '尚未记录代理程序信息，请先手动启动一次代理后再试。' };
+    cachedOwner = null;
+    const result = await restartProxyProcess({
+      owner,
+      port,
+      platform: process.platform,
+      isListening: () => checkTcpReachable(probe.proxy.url as string, 1200).catch(() => false)
+    });
+    return { ok: result.ok, message: result.message };
+  };
+
+  const flushDns = async (): Promise<{ ok: boolean; message?: string }> => {
+    if (process.env.CODEXVAULT_SKIP_DNS_FLUSH === '1') return { ok: true, message: '已跳过（测试模式）' };
+    const result = await flushDnsCache(process.platform);
+    return { ok: result.ok, ...(result.detail ? { message: result.detail } : {}) };
+  };
+
+  const syncUserEnv = async (probe: NetworkProbeResult, enabled: boolean): Promise<{ changed: boolean; message?: string }> => {
+    if (!userEnvEnabled) return { changed: false };
+    const options = { platform: process.platform, statePath: userEnvStatePath };
+    if (!enabled || !probe.proxy.configured || !probe.proxy.url) {
+      const cleared = await clearUserProxyEnv(options).catch(() => ({ changed: false }));
+      if (!cleared.changed) return { changed: false };
+      return { changed: true, message: enabled ? '系统代理已关闭，已移除用户级代理环境变量。' : '已移除 CodexVault 写入的用户级代理环境变量。' };
+    }
+    const applied = await applyUserProxyEnv(probe.proxy.url, options).catch(() => ({ changed: false, values: {} }));
+    return applied.changed ? { changed: true, message: '已更新用户级代理环境变量，新启动的 Codex 将自动带代理。' } : { changed: false };
+  };
+
+  const buildHealthSnapshot = async (probe?: NetworkProbeResult): Promise<NetworkHealthSnapshot> => {
+    const current = probe ?? (await runProbe());
+    const since = new Date(Date.now() - 24 * 60 * 60_000).toISOString();
+    const entries = await readNetworkHistory(dataDir, since).catch(() => []);
+    const history = summarizeNetworkHistory(entries, Date.now(), 60, 1);
+    const values: Record<string, string> = await readUserProxyEnv({ platform: process.platform }).catch(
+      () => ({}) as Record<string, string>
+    );
+    const settings = store.getSettings();
+    const userValues: Record<string, string> = {};
+    for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NODE_USE_ENV_PROXY', 'NO_PROXY']) {
+      if (values[key] !== undefined) userValues[key] = values[key];
+    }
+    return {
+      probe: current,
+      history,
+      userEnv: { supported: userEnvSupported, applied: values.NODE_USE_ENV_PROXY === '1' && Boolean(values.HTTPS_PROXY), values: userValues },
+      proxyControlEnabled,
+      autoRestartProxy: settings.autoRestartProxy,
+      codexGlobalProxyEnv: settings.codexGlobalProxyEnv
+    };
+  };
+
   codexNetworkGuard = new CodexNetworkGuard({
-    resolveProxy: resolveProxyState,
-    readReconnects: () => readCodexReconnectState(process.env),
-    isCodexRunning: async () => (await detectCodexProcesses(process.platform)).running,
+    probe: runProbe,
     getSettings: () => store.getSettings(),
-    repair: async () => {
+    repairCodex: async () => {
       const result = await service.repairCodexNetwork();
       return { message: result.message };
     },
+    restartProxy,
+    flushDns,
+    syncUserEnv,
     onEvent: (event) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.codexNetworkEvent, event);
       }
       void appendDiagnostic(dataDir, { scope: 'network-guard', message: event.message });
-      if (event.type === 'auto-repaired' && process.env.CODEXVAULT_DISABLE_NOTIFY !== '1' && Notification.isSupported()) {
+      const notify = event.type === 'auto-repaired' || event.type === 'proxy-restarted';
+      if (notify && process.env.CODEXVAULT_DISABLE_NOTIFY !== '1' && Notification.isSupported()) {
         const notification = new Notification({
-          title: 'Codex 连接已自动修复',
+          title: event.type === 'auto-repaired' ? 'Codex 连接已自动修复' : '代理已重新打开',
           body: event.message,
           silent: false
         });
@@ -430,6 +558,35 @@ async function bootstrap(): Promise<void> {
       }
     }
   });
+
+  const networkHealth = {
+    probe: () => buildHealthSnapshot(),
+    cleanup: async (): Promise<NetworkCleanupResult> => {
+      const outcome = await runNetworkCleanup({
+        platform: process.platform,
+        env: process.env,
+        flushDns,
+        resetAppState: async () => {
+          networkMonitor?.reset();
+          codexNetworkGuard?.reset();
+          return { ok: true, detail: '已重置网络探测缓存与失败计数' };
+        },
+        restartProxy: async (probe) => {
+          const result = await restartProxy(probe);
+          return { ok: result.ok, message: result.message };
+        },
+        probe: runProbe
+      });
+      const snapshot = await buildHealthSnapshot(outcome.probe);
+      return { ok: outcome.ok, message: outcome.message, steps: outcome.steps, snapshot };
+    },
+    restartProxy: async (): Promise<NetworkRestartProxyResult> => {
+      const before = await runProbe();
+      const result = await restartProxy(before);
+      const snapshot = await buildHealthSnapshot(await runProbe());
+      return { ok: result.ok, message: result.message, snapshot };
+    }
+  };
 
   const backupPassphrases = new BackupPassphraseStore({
     dataDir,
@@ -442,6 +599,7 @@ async function bootstrap(): Promise<void> {
     login: loginController,
     cloud: cloudService,
     network: networkMonitor,
+    networkHealth,
     dataDir,
     getWindow: () => mainWindow,
     backupPassphrases,

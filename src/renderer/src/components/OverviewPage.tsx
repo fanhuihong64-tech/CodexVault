@@ -1,5 +1,5 @@
 import { AlertTriangle, Check, Cloud, CloudDownload, CloudUpload, Database, Play, Plus, Power, RefreshCw, Repeat2, Wifi } from 'lucide-react';
-import type { AccountView, CloudStatus, DiagnosticsSummary, NetworkStatus, QuotaWindow, RuntimeDetection } from '@shared/types';
+import type { AccountView, CloudStatus, DiagnosticsSummary, NetworkHealthSnapshot, NetworkStatus, QuotaWindow, RuntimeDetection } from '@shared/types';
 import type { UiTone } from '../lib/format';
 import { normalizePlan, planLabel } from '@shared/format';
 import {
@@ -17,6 +17,7 @@ import {
   windowChipLabel
 } from '../lib/format';
 import { ResetRing } from './ResetRing';
+import { NetworkHealthCard } from './NetworkHealthCard';
 import { useNow } from '../hooks/useNow';
 
 interface OverviewPageProps {
@@ -40,6 +41,14 @@ interface OverviewPageProps {
   network: NetworkStatus | null;
   networkBusy: boolean;
   onCheckNetwork: () => void;
+  networkHealth: NetworkHealthSnapshot | null;
+  networkHealthLoading: boolean;
+  networkHealthBusy: 'cleanup' | 'proxy' | 'repair' | null;
+  onNetworkRecheck: () => void;
+  onNetworkCleanup: () => void;
+  onNetworkRestartProxy: () => void;
+  onNetworkRepairCodex: () => void;
+  onNotify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
   codexBusy: 'open' | 'close' | null;
   onOpenCodex: () => void;
   onCloseCodex: () => void;
@@ -147,6 +156,14 @@ export function OverviewPage({
   network,
   networkBusy,
   onCheckNetwork,
+  networkHealth,
+  networkHealthLoading,
+  networkHealthBusy,
+  onNetworkRecheck,
+  onNetworkCleanup,
+  onNetworkRestartProxy,
+  onNetworkRepairCodex,
+  onNotify,
   codexBusy,
   onOpenCodex,
   onCloseCodex,
@@ -365,6 +382,17 @@ export function OverviewPage({
             )}
           </div>
         </div>
+
+        <NetworkHealthCard
+          health={networkHealth}
+          loading={networkHealthLoading}
+          busy={networkHealthBusy}
+          onRecheck={onNetworkRecheck}
+          onCleanup={onNetworkCleanup}
+          onRestartProxy={onNetworkRestartProxy}
+          onRepairCodex={onNetworkRepairCodex}
+          onNotify={onNotify}
+        />
 
         {runtime && (
           <div className="runtime-strip">

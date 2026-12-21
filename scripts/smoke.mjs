@@ -94,7 +94,13 @@ const env = {
   CODEXVAULT_NETWORK_PRIMARY_URL: mock.baseUrl + '/cdn-cgi/trace',
   CODEXVAULT_NETWORK_FALLBACK_URL: mock.baseUrl + '/auth-config',
   CODEXVAULT_BACKUP_SAVE_PATH: backupExportPath,
-  CODEXVAULT_BACKUP_OPEN_PATH: backupExportPath
+  CODEXVAULT_BACKUP_OPEN_PATH: backupExportPath,
+  // Network health probe runs against the local mock and never touches the real proxy or user environment.
+  CODEXVAULT_CODEX_BACKEND_URL: mock.baseUrl + '/backend-probe',
+  CODEXVAULT_PROXY_OVERRIDE: 'none',
+  CODEXVAULT_DISABLE_PROXY_CONTROL: '1',
+  CODEXVAULT_DISABLE_USER_ENV: '1',
+  CODEXVAULT_SKIP_DNS_FLUSH: '1'
 };
 
 const exeOverride = process.env.CODEXVAULT_SMOKE_EXE?.trim();
@@ -289,6 +295,43 @@ try {
     ['compact', 'standard', 'wide'].includes(adaptive.layout) && ['compact', 'regular', 'relaxed'].includes(adaptive.density) && adaptive.sidebar.endsWith('px')
   );
   await shot(page, '05-accounts-overview.png');
+
+  // 4a. Home network health card: attribution lights, fluctuation trend and one-click actions
+  await page.waitForSelector('.network-card .network-lights', { timeout: 30_000 });
+  const networkCardText = (await page.locator('.network-card').innerText()).replace(/\s+/g, ' ');
+  check(
+    'home network health card shows attribution, lights and trend',
+    networkCardText.includes('网络健康') &&
+      networkCardText.includes('代理') &&
+      networkCardText.includes('Codex 通道') &&
+      networkCardText.includes('上游') &&
+      networkCardText.includes('直连可用') &&
+      networkCardText.includes('最近 60 分钟波动')
+  );
+  check(
+    'network health card offers repair, cleanup, proxy restart and copy actions',
+    networkCardText.includes('应用代理并重启 Codex') &&
+      networkCardText.includes('清理网络残留') &&
+      networkCardText.includes('重新打开代理') &&
+      networkCardText.includes('复制诊断')
+  );
+  check('proxy restart is disabled in test mode', await page.locator('.network-card button', { hasText: '重新打开代理' }).isDisabled());
+  const backendProbesBefore = mock.log.filter((entry) => entry.path === '/backend-probe').length;
+  await page.locator('.network-card button', { hasText: '重新检测' }).click();
+  await page.waitForTimeout(1500);
+  check('network recheck runs a fresh backend probe', mock.log.filter((entry) => entry.path === '/backend-probe').length > backendProbesBefore);
+  await page.locator('.network-card button', { hasText: '清理网络残留' }).click();
+  check(
+    'network cleanup asks for confirmation before restarting the proxy',
+    (await page.locator('.network-card button', { hasText: '确认清理并重启代理' }).count()) === 1
+  );
+  await page.locator('.network-card button', { hasText: '确认清理并重启代理' }).click();
+  const cleanupToast = page.locator('.toast--success', { hasText: '已清理网络残留' });
+  await cleanupToast.waitFor({ timeout: 30_000 });
+  check('one-click network cleanup reports its steps', (await cleanupToast.innerText()).includes('刷新 DNS 缓存'));
+  await dismissToasts(page);
+  await page.waitForTimeout(200);
+  await shot(page, '27-network-health.png');
 
   // 4b. Codex error details + one-click cleanup (shared diagnostics resource)
   await page.waitForSelector('.system-bar__error--action:not(.system-bar__reconnect)', { timeout: 15_000 });
@@ -707,7 +750,7 @@ try {
   await page.locator('.sidebar .nav-item', { hasText: '设置' }).click();
   await page.waitForSelector('.settings-section');
   const settingsPageText = (await page.locator('.page-scroll').innerText()).replace(/\s+/g, ' ');
-  check('settings shows version 1.3.0 and developer Zaaaki', settingsPageText.includes('v1.3.0') && settingsPageText.includes('开发者 Zaaaki'));
+  check('settings shows version 1.4.0 and developer Zaaaki', settingsPageText.includes('v1.4.0') && settingsPageText.includes('开发者 Zaaaki'));
   check(
     'settings shows diagnostics section',
     settingsPageText.includes('诊断与报错') &&
@@ -717,10 +760,12 @@ try {
       settingsPageText.includes('一键清理')
   );
   check(
-    'settings exposes background token renewal, subscription detection and proxy repair toggles',
+    'settings exposes background token renewal, subscription detection and network self-adjust toggles',
     settingsPageText.includes('后台自动续期令牌') &&
       settingsPageText.includes('自动检测订阅状态') &&
-      settingsPageText.includes('代理恢复后自动修复 Codex 连接')
+      settingsPageText.includes('代理恢复后自动修复 Codex 连接') &&
+      settingsPageText.includes('代理异常时自动重新打开代理') &&
+      settingsPageText.includes('为所有 Codex 启动方式写入用户级代理环境变量')
   );
   const importCard = page.locator('.settings-section', { hasText: '备份与迁移' });
   await importCard.scrollIntoViewIfNeeded();

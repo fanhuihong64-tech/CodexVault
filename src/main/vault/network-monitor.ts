@@ -121,6 +121,11 @@ export class NetworkMonitor {
     return this.status;
   }
 
+  /** Clears the cached status and failure counter (used by the one-click network cleanup). */
+  reset(): void {
+    this.status = null;
+  }
+
   getTargets(): NetworkTargets {
     return { primaryUrl: this.primaryUrl, fallbackUrl: this.fallbackUrl };
   }

@@ -5207,3 +5207,240 @@ svg.lucide {
   background: linear-gradient(145deg, #fff5f5, #fff0f0);
 }
 
+
+/* v1.4.0: home network health card */
+.network-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: #fff;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow:
+    0 1px 2px rgba(15, 23, 42, 0.04),
+    0 8px 24px rgba(15, 23, 42, 0.05);
+}
+
+.network-card.is-warn {
+  border-color: rgba(234, 88, 12, 0.22);
+}
+
+.network-card.is-danger {
+  border-color: rgba(220, 38, 38, 0.22);
+}
+
+.network-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.network-card__title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.network-card__title strong {
+  display: block;
+  font-size: 13px;
+}
+
+.network-card__meta {
+  font-size: 12px;
+  color: #64748b;
+}
+
+.network-card__icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #eef4ff, #e3edff);
+  color: #2563eb;
+}
+
+.network-card__actions {
+  display: flex;
+  gap: 6px;
+}
+
+.network-lights {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.network-light {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid rgba(15, 23, 42, 0.06);
+  min-width: 0;
+}
+
+.network-light .status-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: #94a3b8;
+}
+
+.network-light.is-ok .status-dot {
+  background: #16a34a;
+}
+
+.network-light.is-warn .status-dot {
+  background: #ea580c;
+}
+
+.network-light.is-danger .status-dot {
+  background: #dc2626;
+}
+
+.network-light > div {
+  min-width: 0;
+}
+
+.network-light__label {
+  display: block;
+  font-size: 11px;
+  color: #64748b;
+}
+
+.network-light__value {
+  display: block;
+  font-size: 13px;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.network-light__hint {
+  display: block;
+  font-size: 11px;
+  color: #94a3b8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.network-conclusion {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.network-card.is-warn .network-conclusion {
+  background: #fff7ed;
+}
+
+.network-card.is-danger .network-conclusion {
+  background: #fef2f2;
+}
+
+.network-conclusion__icon {
+  margin-top: 1px;
+  color: #16a34a;
+}
+
+.network-card.is-warn .network-conclusion__icon {
+  color: #ea580c;
+}
+
+.network-card.is-danger .network-conclusion__icon {
+  color: #dc2626;
+}
+
+.network-conclusion strong {
+  display: block;
+  font-size: 13px;
+}
+
+.network-conclusion p {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: #475569;
+  line-height: 1.55;
+}
+
+.network-conclusion__advice {
+  color: #1d4ed8;
+}
+
+.network-trend__head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 6px;
+}
+
+.network-trend__bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 26px;
+}
+
+.network-trend__bar {
+  flex: 1 1 0;
+  height: 100%;
+  border-radius: 2px;
+  background: #e2e8f0;
+}
+
+.network-trend__bar.is-ok {
+  background: #86efac;
+}
+
+.network-trend__bar.is-warn {
+  background: #fdba74;
+}
+
+.network-trend__bar.is-danger {
+  background: #fca5a5;
+}
+
+.network-trend__bar.is-empty {
+  height: 35%;
+}
+
+.network-card__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.network-card__env {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.network-card__buttons {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 1080px) {
+  .network-lights {
+    grid-template-columns: 1fr;
+  }
+}
+
