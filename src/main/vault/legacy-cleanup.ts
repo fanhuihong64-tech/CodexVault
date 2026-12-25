@@ -4,9 +4,9 @@ import type { LegacyCleanupResult, LegacyCleanupStep } from '../../shared/types'
 
 export interface LegacyCleanupDeps {
   dataDir: string;
-  /** Removes the user-level proxy variables CodexVault wrote (and restores the previous NO_PROXY). */
-  clearUserEnv: () => Promise<{ changed: boolean; detail?: string }>;
-  /** Moves settings to the new defaults (e.g. proxy injection off for native-proxy Codex builds). */
+  /** Keeps the user-level proxy variables in sync with the detected system proxy (durable WS needs them). */
+  syncUserEnv: () => Promise<{ changed: boolean; detail?: string }>;
+  /** Moves settings to the current defaults (env proxy injection on for the Electron durable WebSocket). */
   migrateSettings?: () => Promise<{ changed: boolean; detail?: string }>;
   /** Optional re-probe so the result reflects the state after cleanup. */
   recheck?: () => Promise<string>;
@@ -31,18 +31,18 @@ export async function runLegacyCleanup(deps: LegacyCleanupDeps): Promise<LegacyC
   const logsDir = join(deps.dataDir, 'logs');
 
   try {
-    const cleared = await deps.clearUserEnv();
+    const synced = await deps.syncUserEnv();
     steps.push({
       key: 'user-env',
-      label: '还原用户级代理环境变量',
+      label: '同步用户级代理环境变量',
       ok: true,
-      ...(cleared.changed ? {} : { skipped: true }),
-      detail: cleared.detail ?? (cleared.changed ? '已移除 CodexVault 写入的代理变量' : '未发现 CodexVault 写入的代理变量')
+      ...(synced.changed ? {} : { skipped: true }),
+      detail: synced.detail ?? (synced.changed ? '已写入用户级代理环境变量' : '用户级代理环境变量已是目标状态')
     });
   } catch (err) {
     steps.push({
       key: 'user-env',
-      label: '还原用户级代理环境变量',
+      label: '同步用户级代理环境变量',
       ok: false,
       detail: err instanceof Error ? err.message : String(err)
     });

@@ -85,12 +85,16 @@ export function CodexAdaptationCard({ onNotify }: CodexAdaptationCardProps) {
           <li className="diag-detail">
             <div className="diag-detail__meta">
               <span className="diag-level diag-level--neutral">代理</span>
-              <span className="diag-detail__time">{supportLabel(caps.nativeSystemProxy)}</span>
+              <span className="diag-detail__time">
+                {caps.envProxyRequired ? '核心原生 + WS 需注入' : supportLabel(caps.nativeSystemProxy)}
+              </span>
             </div>
             <p className="diag-detail__message">
-              {caps.nativeSystemProxy
-                ? '新版 Codex 自行读取系统代理，CodexVault 不再注入代理环境变量。'
-                : '当前 Codex 需要注入代理环境变量才能走系统代理。'}
+              {caps.envProxyRequired
+                ? '新版 Codex 的核心 HTTP 可读取系统代理，但 Electron durable WebSocket 仍需注入 HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY；CodexVault 会自动注入并同步用户级变量。'
+                : caps.nativeSystemProxy
+                  ? '新版 Codex 自行读取系统代理，无需注入代理环境变量。'
+                  : '当前 Codex 需要注入代理环境变量才能走系统代理。'}
             </p>
           </li>
           <li className="diag-detail">

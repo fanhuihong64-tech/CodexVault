@@ -6,6 +6,7 @@ import type {
   AddCredentialInput,
   ApiResult,
   CodexCapabilities,
+  CodexNetworkRepairResult,
   LegacyCleanupResult,
   BackupExportResult,
   BackupImportResult,
@@ -87,7 +88,7 @@ export interface RegisterIpcOptions {
   dataDir: string;
   getWindow: () => BrowserWindow | null;
   onSettingsChanged?: (snapshot: VaultSnapshot) => void;
-  onCodexRepaired?: () => void;
+  onCodexRepaired?: (result: CodexNetworkRepairResult) => void;
   backupPassphrases?: BackupPassphraseStore;
   networkHealth: {
     probe: () => Promise<NetworkHealthSnapshot>;
@@ -314,7 +315,7 @@ export function registerIpc(options: RegisterIpcOptions): void {
   ipcMain.handle(IPC.codexRepairNetwork, () =>
     guard(async () => {
       const repaired = await service.repairCodexNetwork();
-      options.onCodexRepaired?.();
+      options.onCodexRepaired?.(repaired);
       return repaired;
     })
   );

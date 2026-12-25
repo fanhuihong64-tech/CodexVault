@@ -23,7 +23,7 @@ export interface CodexNetworkGuardOptions {
   now?: () => Date;
   probe: () => Promise<NetworkProbeResult>;
   getSettings: () => Pick<Settings, 'autoRepairCodexNetwork' | 'autoRestartProxy' | 'codexGlobalProxyEnv'>;
-  repairCodex: (probe: NetworkProbeResult) => Promise<{ message: string }>;
+  repairCodex: (probe: NetworkProbeResult) => Promise<{ message: string; envApplied?: boolean }>;
   restartProxy: (probe: NetworkProbeResult) => Promise<{ ok: boolean; message: string }>;
   flushDns: () => Promise<{ ok: boolean; message?: string }>;
   syncUserEnv: (probe: NetworkProbeResult, enabled: boolean) => Promise<{ changed: boolean; message?: string }>;
@@ -368,7 +368,7 @@ export class CodexNetworkGuard {
       if (nowMs - this.lastRepairAtMs < this.upstreamWindowMs) {
         this.emitThrottled('upstream-flap', {
           type: 'upstream-flap',
-          message: '已带代理重启 Codex 后仍持续重连，判定为上游波动或 Codex 自身问题，暂不再自动重启。',
+          message: '已为 Codex 注入代理环境变量并重启后仍持续重连，判定为上游波动或 Codex 自身问题，暂不再自动重启。',
           probe
         });
         return;
@@ -381,10 +381,24 @@ export class CodexNetworkGuard {
         return;
       }
       this.failureNotified = false;
+      const previousRepairAtMs = this.lastRepairAtMs;
       this.lastRepairAtMs = nowMs;
       this.ignoreBeforeMs = nowMs;
       try {
         const result = await this.options.repairCodex(probe);
+        if (result.envApplied === false) {
+          // The restart did not carry the proxy environment: the durable WebSocket still connects
+          // directly, so this is a local injection failure, never "upstream flapping". Roll back the
+          // repair timestamp so the next fresh reconnect wave can be repaired again.
+          this.lastRepairAtMs = previousRepairAtMs;
+          this.emit({
+            type: 'needs-repair',
+            message: '已重启 Codex，但未能注入代理环境变量，durable WebSocket 仍会直连；请检查代理与启动方式后重试。',
+            ...(probe.proxy.url ? { proxyUrl: probe.proxy.url } : {}),
+            probe
+          });
+          return;
+        }
         this.emit({ type: 'auto-repaired', message: result.message, ...(probe.proxy.url ? { proxyUrl: probe.proxy.url } : {}), probe });
       } catch (err) {
         this.emit({

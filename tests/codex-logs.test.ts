@@ -27,6 +27,10 @@ describe('codex log sources', () => {
     expect(store).toHaveLength(1);
     expect(store[0]).toContain('OpenAI.Codex_2p2nqsd0c76g0');
     expect(desktopLogRoots({ LOCALAPPDATA: root })).toHaveLength(2);
+
+    const sources = await describeCodexLogSources({ LOCALAPPDATA: root }, root);
+    expect(sources.find((source) => source.key === 'store')?.label).toBe('Store 应用日志');
+    expect(sources.find((source) => source.key === 'legacy')?.label).toBe('Codex 桌面日志');
   });
 
   it('parses native app start / exit events', () => {
@@ -60,6 +64,9 @@ describe('codex log sources', () => {
 
     const sources = await describeCodexLogSources({ LOCALAPPDATA: root }, root);
     expect(sources.find((source) => source.key === 'sqlite')?.available).toBe(true);
+    const desktop = sources.find((source) => source.key === 'legacy');
+    expect(desktop?.label).toBe('Codex 桌面日志');
+    expect(desktop?.label).not.toContain('旧路径');
   });
 
   it('reports a missing log database without throwing', async () => {

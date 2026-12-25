@@ -57,6 +57,7 @@ function harness() {
   let settings = { autoRepairCodexNetwork: true, autoRestartProxy: true, codexGlobalProxyEnv: true };
   let nowMs = NOW;
   let repairFails = false;
+  let repairEnvApplied: boolean | undefined = true;
   let proxyRestartResult = { ok: true, message: '已重新启动代理核心，端口 7890 恢复监听。' };
   const guard = new CodexNetworkGuard({
     intervalMs: 60_000,
@@ -68,7 +69,10 @@ function harness() {
     repairCodex: async (value) => {
       repairs.push(value);
       if (repairFails) throw new Error('Codex 正在运行且无法关闭');
-      return { message: '已应用系统代理 127.0.0.1:7890 并重启 Codex' };
+      return {
+        message: '已应用系统代理 127.0.0.1:7890 并重启 Codex',
+        ...(repairEnvApplied === false ? { envApplied: false } : { envApplied: true })
+      };
     },
     restartProxy: async (value) => {
       proxyRestarts.push(value);
@@ -105,6 +109,9 @@ function harness() {
     },
     setRepairFails(value: boolean) {
       repairFails = value;
+    },
+    setRepairEnvApplied(value: boolean | undefined) {
+      repairEnvApplied = value;
     }
   };
 }
@@ -238,6 +245,25 @@ describe('CodexNetworkGuard (self-adjusting)', () => {
     await h.guard.tick();
     await h.guard.tick();
     expect(h.repairs).toHaveLength(2);
+  });
+
+  it('never reports upstream flapping when the repair failed to inject the proxy environment', async () => {
+    const h = harness();
+    h.setRepairEnvApplied(false);
+    h.setProbe(reconnectProbe(h.getNow()));
+    await h.guard.tick();
+    await h.guard.tick();
+    expect(h.repairs).toHaveLength(1);
+    expect(h.events.some((event) => event.type === 'upstream-flap')).toBe(false);
+    expect(h.events.some((event) => event.type === 'needs-repair' && event.message.includes('未能注入代理环境变量'))).toBe(true);
+
+    // Because the failed repair must not open the 10-minute upstream window, a fresh reconnect wave can be repaired again.
+    h.advance(20_000);
+    h.setProbe(reconnectProbe(h.getNow()));
+    await h.guard.tick();
+    await h.guard.tick();
+    expect(h.repairs).toHaveLength(2);
+    expect(h.events.some((event) => event.type === 'upstream-flap')).toBe(false);
   });
 
   it('only notifies once when auto repair is disabled', async () => {

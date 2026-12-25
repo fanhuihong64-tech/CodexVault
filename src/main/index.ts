@@ -341,7 +341,9 @@ async function bootstrap(): Promise<void> {
     platform: process.platform,
     appVersion: app.getVersion(),
     encryptionAvailable: () => cryptoProvider.isAvailable(),
-    proxyInjection: () => !codexCapabilities.nativeSystemProxy,
+    // Native system proxy support in the Rust core does not cover the Electron durable WebSocket,
+    // which only uses a proxy when NODE_USE_ENV_PROXY=1 + HTTPS_PROXY/HTTP_PROXY are injected.
+    proxyInjection: () => codexCapabilities.envProxyRequired || !codexCapabilities.nativeSystemProxy,
     autoRelogin: (accountId) =>
       loginController ? loginController.reloginSilently(accountId) : Promise.resolve(false),
     onChange: (snapshot) => {
@@ -445,11 +447,7 @@ async function bootstrap(): Promise<void> {
     return detected;
   };
 
-  void refreshCapabilities().then((caps) => {
-    if (!caps.nativeSystemProxy) return;
-    // New Codex reads the OS proxy itself: drop the variables earlier versions wrote so they cannot override its bypass list.
-    void clearUserProxyEnv({ platform: process.platform, statePath: userEnvStatePath, force: true }).catch(() => undefined);
-  });
+  void refreshCapabilities();
   let cachedOwner: { record: ProxyOwnerRecord; at: number } | null = null;
 
   const runProbe = async (): Promise<NetworkProbeResult> => {
@@ -525,13 +523,6 @@ async function bootstrap(): Promise<void> {
   const syncUserEnv = async (probe: NetworkProbeResult, enabled: boolean): Promise<{ changed: boolean; message?: string }> => {
     if (!userEnvEnabled) return { changed: false };
     const options = { platform: process.platform, statePath: userEnvStatePath };
-    if (codexCapabilities.nativeSystemProxy) {
-      // New Codex builds read the OS proxy themselves; injected variables only override their bypass list.
-      const cleared = await clearUserProxyEnv({ ...options, force: true }).catch(() => ({ changed: false }));
-      return cleared.changed
-        ? { changed: true, message: '新版 Codex 直接读取系统代理，已移除用户级代理环境变量。' }
-        : { changed: false };
-    }
     const info = await detectSystemProxy({ env: process.env, platform: process.platform }).catch(() => undefined);
     const applyOptions = { ...options, ...(info?.bypass ? { bypass: info.bypass } : {}) };
     if (!enabled || !probe.proxy.configured || !probe.proxy.url) {
@@ -539,8 +530,13 @@ async function bootstrap(): Promise<void> {
       if (!cleared.changed) return { changed: false };
       return { changed: true, message: enabled ? '系统代理已关闭，已移除用户级代理环境变量。' : '已移除 CodexVault 写入的用户级代理环境变量。' };
     }
+    // New Codex builds read the OS proxy for their Rust core, but the Electron durable WebSocket still
+    // needs NODE_USE_ENV_PROXY=1 + HTTPS_PROXY/HTTP_PROXY. Keep the user-level variables so Codex also
+    // gets the proxy when launched from the Start menu or the Store entry.
     const applied = await applyUserProxyEnv(probe.proxy.url, applyOptions).catch(() => ({ changed: false, values: {} }));
-    return applied.changed ? { changed: true, message: '已更新用户级代理环境变量，新启动的 Codex 将自动带代理。' } : { changed: false };
+    return applied.changed
+      ? { changed: true, message: '已更新用户级代理环境变量，新启动的 Codex 将自动带代理（含 durable WebSocket）。' }
+      : { changed: false };
   };
 
   const buildHealthSnapshot = async (probe?: NetworkProbeResult): Promise<NetworkHealthSnapshot> => {
@@ -557,16 +553,21 @@ async function bootstrap(): Promise<void> {
       if (values[key] !== undefined) userValues[key] = values[key];
     }
     const realtime = await readCodexRealtimeState(process.env).catch(() => undefined);
-    const injection = codexCapabilities.nativeSystemProxy
-      ? 'native'
-      : settings.codexGlobalProxyEnv
+    const envProxyRequired = codexCapabilities.envProxyRequired || !codexCapabilities.nativeSystemProxy;
+    const injection = envProxyRequired
+      ? settings.codexGlobalProxyEnv || codexCapabilities.envProxyRequired
         ? 'legacy'
+        : 'off'
+      : codexCapabilities.nativeSystemProxy
+        ? 'native'
         : 'off';
-    const injectionDetail = codexCapabilities.nativeSystemProxy
-      ? '新版 Codex 自行读取系统代理，CodexVault 不再注入代理环境变量。'
-      : settings.codexGlobalProxyEnv
-        ? '当前 Codex 需要注入代理环境变量才能走系统代理。'
-        : '已关闭代理环境变量注入。';
+    const injectionDetail = codexCapabilities.envProxyRequired
+      ? '新版 Codex 的核心可读取系统代理，但 Electron durable WebSocket 仍需注入 HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY；CodexVault 会自动注入并同步用户级变量。'
+      : codexCapabilities.nativeSystemProxy
+        ? '新版 Codex 自行读取系统代理，无需注入代理环境变量。'
+        : settings.codexGlobalProxyEnv
+          ? '当前 Codex 需要注入代理环境变量才能走系统代理。'
+          : '已关闭代理环境变量注入。';
     return {
       probe: current,
       history,
@@ -584,7 +585,7 @@ async function bootstrap(): Promise<void> {
     getSettings: () => store.getSettings(),
     repairCodex: async () => {
       const result = await service.repairCodexNetwork();
-      return { message: result.message };
+      return { message: result.message, envApplied: result.envApplied };
     },
     restartProxy,
     flushDns,
@@ -629,19 +630,20 @@ async function bootstrap(): Promise<void> {
     legacyCleanup: async (): Promise<LegacyCleanupResult> => {
       const result = await runLegacyCleanup({
         dataDir,
-        clearUserEnv: async () => {
-          const cleared = await clearUserProxyEnv({
-            platform: process.platform,
-            statePath: userEnvStatePath,
-            force: true
-          }).catch((err: unknown) => ({ changed: false, detail: err instanceof Error ? err.message : String(err) }));
-          return cleared;
+        syncUserEnv: async () => {
+          const probe = await runProbe();
+          const synced = await syncUserEnv(probe, store.getSettings().codexGlobalProxyEnv);
+          return { changed: synced.changed, ...(synced.message ? { detail: synced.message } : {}) };
         },
         migrateSettings: async () => {
-          if (!codexCapabilities.nativeSystemProxy) return { changed: false, detail: '当前 Codex 仍需注入代理，保留现有设置' };
-          if (store.getSettings().codexGlobalProxyEnv === false) return { changed: false, detail: '已按新版默认值配置' };
-          await service.updateSettings({ codexGlobalProxyEnv: false });
-          return { changed: true, detail: '已关闭「为所有 Codex 启动方式写入用户级代理环境变量」' };
+          if (!codexCapabilities.envProxyRequired) {
+            return { changed: false, detail: '当前 Codex 无需用户级代理环境变量，保留现有设置' };
+          }
+          if (store.getSettings().codexGlobalProxyEnv === true) {
+            return { changed: false, detail: '已开启用户级代理环境变量（durable WebSocket 需要）' };
+          }
+          await service.updateSettings({ codexGlobalProxyEnv: true });
+          return { changed: true, detail: '已开启「为所有 Codex 启动方式写入用户级代理环境变量」，保障 durable WebSocket 走代理' };
         },
         recheck: async () => {
           networkMonitor?.reset();
@@ -702,7 +704,9 @@ async function bootstrap(): Promise<void> {
       applyLaunchAtLogin();
       updateTrayMenu();
     },
-    onCodexRepaired: () => codexNetworkGuard?.noteRepair()
+    onCodexRepaired: (result) => {
+      if (result.envApplied) codexNetworkGuard?.noteRepair();
+    }
   });
 
   startHidden = process.argv.includes('--autostart') && store.getSettings().closeToTray;
@@ -712,6 +716,13 @@ async function bootstrap(): Promise<void> {
   createWindow();
   networkMonitor.start();
   restartScheduler();
+  if (userEnvEnabled && process.env.CODEXVAULT_NO_AUTO_START !== '1') {
+    // Apply the user-level proxy variables right away so a Codex launched from the shell inherits them
+    // even before the guard's first delayed tick.
+    void runProbe()
+      .then((probe) => syncUserEnv(probe, store.getSettings().codexGlobalProxyEnv))
+      .catch(() => undefined);
+  }
   if (process.env.CODEXVAULT_NO_AUTO_START !== '1') {
     backgroundKeeper.start();
     codexNetworkGuard.start();

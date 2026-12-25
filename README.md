@@ -3,10 +3,18 @@
 ![CodexVault 标志](resources/logo.svg)
 
 本地优先的 Codex 多账户凭证、额度与账号切换工具。  
-**版本 1.6.2 · 开发者 Zaaaki**  
+**版本 1.6.3 · 开发者 Zaaaki**  
 **Windows x64 已构建｜Windows + macOS 双端架构**
 
 源码仓库：[github.com/fanhuihong64-tech/CodexVault](https://github.com/fanhuihong64-tech/CodexVault) · [MIT License](LICENSE)
+
+## v1.6.3 更新：durable WebSocket 代理修复与 Codex 深度适配
+
+- **修复 Store 版 Codex 持续重连（15 秒握手超时）**：v1.6.1 起用 Rust 核心的 `nativeSystemProxy` 能力直接关闭了代理环境变量注入并清理用户级变量；但新版 Codex 的 Electron durable WebSocket（`app.asar → app-server-host.js`）只有在 `NODE_USE_ENV_PROXY=1` 且存在 `HTTPS_PROXY` / `HTTP_PROXY` 时才走代理，否则会直连被污染的 `codex-cloud-backend.chatgpt.com`。现在能力探测拆分「核心原生系统代理」与「桌面 durable WebSocket 需要环境变量代理」，并扫描 `app.asar` 中的 `NODE_USE_ENV_PROXY` 标记；缓存升级为 v2，旧缓存自动失效重扫。
+- **代理注入恢复并保持 MSIX 包身份**：所有 Codex 启动（手动打开、账户切换后重启、自动修复）都会注入 `HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY=1` 并保留安全的 `NO_PROXY`；Windows 优先通过 `%LOCALAPPDATA%\Microsoft\WindowsApps\chatgpt-desktop.exe` 应用执行别名启动——既继承注入的环境变量，又保留 Store 包身份（Skydive 等打包组件正常）。用户级代理环境变量恢复同步（`codexGlobalProxyEnv` 默认开启），从开始菜单或 Store 入口启动 Codex 也能带上代理。
+- **网络守护归因修正**：修复 `repairCodexNetwork` 结果缺少 `envApplied` 校验导致把「未注入代理的本地直连超时」误判为「上游波动 / Codex 自身问题」并锁死 10 分钟的问题；若重启未带上代理环境变量，不再写入上游窗口、不再显示「已带代理重启」文案，并在下一波重连时继续尝试修复。
+- **升级清理与日志来源修正**：彻底清理不再删除代理环境变量，而是同步当前系统代理并确保用户级注入开关开启；`%LOCALAPPDATA%\Codex\Logs` 标记为「Codex 桌面日志」（新版 Store 版实际写入位置），空的 Store 容器路径会提示日志实际去向，不再误报缺失。
+- **能力卡片文案**：新版 Codex 适配卡片分别展示「核心原生代理」与「durable WebSocket 需环境变量代理」，明确当前注入策略。
 
 ## v1.6.2 更新：报错解析架构与自动无感重新登录
 
@@ -23,9 +31,9 @@
 
 新版 Codex（Store 包 `OpenAI.Codex 26.1218.6710.0` + `CodexPrimaryRuntime 26.1221.1159.0`）在架构上有多处变化，本版按能力探测结果分流：
 
-- **能力探测**：启动时读取 Codex 核心程序（`codex.exe`）中的能力标记并缓存到 `logs/codex-capabilities.json`，识别「原生读取系统代理」「模型流式走 WebSocket」「实时语音走 WebRTC」「auth.json 含 `auth_mode`」四项能力；设置 → 新版 Codex 适配可查看并重新检测。
-- **代理注入按版本分流**：新版 Codex 自行读取 Windows 系统代理（`ProxyEnable` / `ProxyServer` / `ProxyOverride`，WinHTTP）并支持 `network.proxy_url` / `socks_url`，因此**默认不再注入** `HTTPS_PROXY` / `HTTP_PROXY` / `NODE_USE_ENV_PROXY`，也不再写入用户级环境变量；启动时自动清理历史写入。旧版 Codex 仍按原逻辑注入，并保留系统代理的绕过网段（`*.local`、`10.*`、`172.16-31.*`、`192.168.*`），避免打断 Skydive、node_repl、computer-use 与本地执行器的局域网链路。
-- **日志多源**：桌面日志同时扫描 Store 包容器 `%LOCALAPPDATA%\Packages\OpenAI.Codex_*\LocalCache\Local\Codex\Logs` 与旧路径 `%LOCALAPPDATA%\Codex\Logs`，并新增读取核心日志数据库 `~/.codex/logs_2.sqlite`（只读、按 `id` 窗口限流）；报错与重连识别覆盖 `responses_websocket.connect` 失败、`stream connection failed`、`tls handshake eof`、`reconnect_attempt` 等新信号，诊断弹窗展示每个来源的可用性。
+- **能力探测**：启动时读取 Codex 核心程序（`codex.exe`）与桌面 `app.asar` 中的能力标记并缓存到 `logs/codex-capabilities.json`，识别「核心原生读取系统代理」「Electron durable WebSocket 需要环境变量代理」「模型流式走 WebSocket」「实时语音走 WebRTC」「auth.json 含 `auth_mode`」等能力；设置 → 新版 Codex 适配可查看并重新检测。
+- **代理注入按能力分流（v1.6.3 修正）**：新版 Codex 的 Rust 核心可自行读取 Windows 系统代理（`ProxyEnable` / `ProxyServer` / `ProxyOverride`，WinHTTP）并支持 `network.proxy_url` / `socks_url`，但 Electron durable WebSocket 仍需 `NODE_USE_ENV_PROXY=1` + `HTTPS_PROXY / HTTP_PROXY`。因此只要 `app.asar` 中检测到 `NODE_USE_ENV_PROXY` 分支，CodexVault 就继续注入代理环境变量并同步用户级变量，保留系统代理的绕过网段（`*.local`、`10.*`、`172.16-31.*`、`192.168.*`），避免打断 Skydive、node_repl、computer-use 与本地执行器的局域网链路。
+- **日志多源**：桌面日志同时扫描 Store 包容器 `%LOCALAPPDATA%\Packages\OpenAI.Codex_*\LocalCache\Local\Codex\Logs` 与 `%LOCALAPPDATA%\Codex\Logs`（新版 Store 版实际写入位置，界面显示为「Codex 桌面日志」），并新增读取核心日志数据库 `~/.codex/logs_2.sqlite`（只读、按 `id` 窗口限流）；报错与重连识别覆盖 `responses_websocket.connect` 失败、`stream connection failed`、`tls handshake eof`、`reconnect_attempt` 等新信号，诊断弹窗展示每个来源的可用性。
 - **语音与实时通道健康项**：统计语音启动失败与流式通道失败次数，给出建议（WebRTC 媒体走 UDP，HTTP 代理无法承载，需 TUN/全局代理）；网络健康卡片与诊断弹窗同步显示。
 - **不打断活跃会话**：检测到 Skydive 等原生应用仍在运行或实时语音会话进行中时，网络守护**暂停自动重启** Codex 与代理核心，只提示不动作。
 - **进程识别重做**：识别 `codex-code-mode-host.exe`、`codex-computer-use-swift.exe` 等新子进程（系统沙箱服务仍排除），关闭时按进程树清理；重启判定要求桌面主进程真正出现，避免把残留子进程误判为已启动。

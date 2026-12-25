@@ -66,6 +66,19 @@ export function isPackagedAppExe(filePath: string): boolean {
   return /[\\/]WindowsApps[\\/]OpenAI\.Codex[^\\/]*[\\/]app[\\/]/i.test(filePath ?? '');
 }
 
+/**
+ * True for the zero-byte AppExecutionAlias shims under %LOCALAPPDATA%\Microsoft\WindowsApps
+ * (chatgpt-desktop.exe / codex.exe). Spawning an alias activates the Store package through the app
+ * model, so it keeps the MSIX identity AND inherits the caller's environment — the only combination
+ * that satisfies both proxy injection and packaged components such as Skydive.
+ */
+export function isAppExecutionAlias(filePath: string): boolean {
+  const value = filePath ?? '';
+  if (!/[\\/]Microsoft[\\/]WindowsApps[\\/]/i.test(value)) return false;
+  if (/[\\/]WindowsApps[\\/]OpenAI\.Codex[^\\/]*[\\/]app[\\/]/i.test(value)) return false;
+  return /^(chatgpt-desktop|chatgpt|codex)\.exe$/i.test(basename(value));
+}
+
 const MAIN_NAME = /^(codex|chatgpt)(\.exe)?$/i;
 const HELPER_NAME = /^(codex-code-mode-host|codex-computer-use-swift)(\.exe)?$/i;
 const EXCLUDED_NAME = /^codex-windows-sandbox-service(\.exe)?$/i;
@@ -444,6 +457,7 @@ function windowsLaunchCandidates(preferredPath: string | undefined, env: NodeJS.
     push(join(local, 'Microsoft', 'WindowsApps', 'Codex.exe'));
     // Microsoft Store install: prefer the AppExecutionAlias, then the packaged main executable.
     const aliasRoot = join(local, 'Microsoft', 'WindowsApps');
+    push(join(aliasRoot, 'chatgpt-desktop.exe'));
     for (const dir of listDirectorySafe(aliasRoot)) {
       if (!/^OpenAI\.Codex_/i.test(dir) || /PrimaryRuntime/i.test(dir)) continue;
       push(join(aliasRoot, dir, 'chatgpt-desktop.exe'));
@@ -492,12 +506,20 @@ export async function launchCodexApp(
   const env = options.env ?? process.env;
   const childEnv = options.childEnv;
   if (platform === 'win32') {
-    const candidates = windowsLaunchCandidates(preferredPath, env);
+    const discovered = windowsLaunchCandidates(preferredPath, env);
     let lastError: string | undefined;
-    // Packaged installs must be activated through the shell: a direct spawn loses the MSIX identity that
-    // Skydive and the other packaged components need. Only skip this when environment injection is required.
+    // Packaged installs must keep the MSIX identity that Skydive and the other packaged components need.
+    // App execution aliases do both: they activate the package through the app model and inherit childEnv,
+    // so when proxy variables have to be injected try aliases before direct .exe spawns.
+    const candidates = childEnv
+      ? [
+          ...discovered.filter((candidate) => isAppExecutionAlias(candidate)),
+          ...discovered.filter((candidate) => !isAppExecutionAlias(candidate))
+        ]
+      : discovered;
     const preferPackaged =
-      (options.preferPackagedActivation ?? !childEnv) && candidates.some((candidate) => isPackagedAppExe(candidate));
+      (options.preferPackagedActivation ?? !childEnv) &&
+      (candidates.some((candidate) => isPackagedAppExe(candidate)) || candidates.some((candidate) => isAppExecutionAlias(candidate)));
     if (preferPackaged) {
       const shortcut = candidates.find((candidate) => candidate.toLowerCase().endsWith('.lnk') && existsSync(candidate));
       if (shortcut) {

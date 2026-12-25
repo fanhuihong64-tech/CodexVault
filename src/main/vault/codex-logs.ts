@@ -218,18 +218,26 @@ export async function describeCodexLogSources(
     } catch {
       available = false;
     }
-    sources.push({ key: 'store', label: 'Store 应用日志', path: root, available });
+    sources.push({
+      key: 'store',
+      label: 'Store 应用日志',
+      path: root,
+      available,
+      ...(available ? {} : { detail: '容器内暂无日志目录；当前 Store 版把桌面日志写入下方「Codex 桌面日志」' })
+    });
   }
   const local = env.LOCALAPPDATA?.trim();
   if (local) {
-    const legacy = join(local, 'Codex', 'Logs');
+    // Store builds of this Codex version write their Electron logs to %LOCALAPPDATA%\Codex\Logs
+    // (the MSIX package container is redirected there), so this is a current path, not a legacy one.
+    const desktop = join(local, 'Codex', 'Logs');
     let available = false;
     try {
-      available = (await fs.stat(legacy)).isDirectory();
+      available = (await fs.stat(desktop)).isDirectory();
     } catch {
       available = false;
     }
-    sources.push({ key: 'legacy', label: '桌面日志（旧路径）', path: legacy, available });
+    sources.push({ key: 'legacy', label: 'Codex 桌面日志', path: desktop, available });
   }
   const sqlitePath = await resolveSqliteLogPath(codexHome);
   sources.push({

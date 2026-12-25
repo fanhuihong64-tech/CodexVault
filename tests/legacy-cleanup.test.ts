@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 describe('legacy upgrade cleanup', () => {
-  it('removes old state files, clears the user environment and migrates settings', async () => {
+  it('removes old state files, syncs the user environment and migrates settings', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'codexvault-legacy-'));
     dirs.push(dataDir);
     const logs = join(dataDir, 'logs');
@@ -22,8 +22,8 @@ describe('legacy upgrade cleanup', () => {
 
     const result = await runLegacyCleanup({
       dataDir,
-      clearUserEnv: async () => ({ changed: true, detail: '已移除代理变量' }),
-      migrateSettings: async () => ({ changed: true, detail: '已关闭注入开关' }),
+      syncUserEnv: async () => ({ changed: true, detail: '已写入代理变量' }),
+      migrateSettings: async () => ({ changed: true, detail: '已开启注入开关' }),
       recheck: async () => '网络正常'
     });
 
@@ -41,7 +41,7 @@ describe('legacy upgrade cleanup', () => {
     dirs.push(dataDir);
     const result = await runLegacyCleanup({
       dataDir,
-      clearUserEnv: async () => {
+      syncUserEnv: async () => {
         throw new Error('注册表不可写');
       }
     });

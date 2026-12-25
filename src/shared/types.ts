@@ -735,6 +735,12 @@ export interface CodexCapabilities {
   corePath?: string;
   /** The core reads the OS system proxy itself (WinHTTP / scutil) and supports network.proxy_url. */
   nativeSystemProxy: boolean;
+  /**
+   * The desktop app's Electron durable WebSocket only routes through a proxy when proxy environment
+   * variables (NODE_USE_ENV_PROXY=1 + HTTPS_PROXY/HTTP_PROXY) are injected. Native system proxy support
+   * in the Rust core does not cover this Node path.
+   */
+  envProxyRequired: boolean;
   /** Model turns stream over a WebSocket (responses_websocket). */
   websocketTransport: boolean;
   /** Realtime voice runs over WebRTC plus a sideband WebSocket. */
