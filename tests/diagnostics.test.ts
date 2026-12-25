@@ -55,16 +55,16 @@ describe('diagnostics & Codex error monitoring', () => {
       'utf8'
     );
     await writeFile(logFile + '.extra', 'ignored', 'utf8');
-    const scanned = await scanCodexLogs({ LOCALAPPDATA: root });
+    const scanned = await scanCodexLogs({ LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
     expect(scanned.available).toBe(true);
     expect(scanned.errorCount).toBe(2);
     expect(scanned.errors[0]).toMatchObject({ level: 'fatal', message: '[Runtime] worker crashed' });
     expect(scanned.errors[1].message).not.toContain('sk-abcdefghijklmnop');
 
-    const missing = await scanCodexLogs({ LOCALAPPDATA: join(root, 'nope') });
+    const missing = await scanCodexLogs({ LOCALAPPDATA: join(root, 'nope'), CODEX_HOME: join(root, 'codex-home') });
     expect(missing).toEqual({ available: false, errorCount: 0, errors: [], reconnects: { count: 0, active: false } });
 
-    const summary = await getDiagnosticsSummary(root, { LOCALAPPDATA: root });
+    const summary = await getDiagnosticsSummary(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
     expect(summary.codexLogAvailable).toBe(true);
     expect(summary.codexErrorCount).toBe(2);
     expect(summary.codexErrors).toHaveLength(2);
@@ -91,7 +91,7 @@ describe('diagnostics & Codex error monitoring', () => {
       ].join('\n') + '\n',
       'utf8'
     );
-    const env = { LOCALAPPDATA: root };
+    const env = { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') };
     const summary = await getDiagnosticsSummary(root, env);
     expect(summary.codexErrorCount).toBe(2);
     expect(summary.codexReconnects?.count).toBe(2);
@@ -139,11 +139,11 @@ describe('diagnostics & Codex error monitoring', () => {
       'utf8'
     );
     await appendDiagnostic(root, { scope: 'main', message: '旧的异常' }, new Date('2026-12-18T01:00:01.000Z'));
-    const before = await getDiagnosticsSummary(root, { LOCALAPPDATA: root });
+    const before = await getDiagnosticsSummary(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
     expect(before.codexErrorCount).toBe(2);
     expect(before.appErrors).toHaveLength(1);
 
-    const cleared = await clearDiagnostics(root, { LOCALAPPDATA: root }, new Date('2026-12-18T01:00:03.500Z'));
+    const cleared = await clearDiagnostics(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') }, new Date('2026-12-18T01:00:03.500Z'));
     expect(cleared.codexErrorCount).toBe(0);
     expect(cleared.codexErrors).toEqual([]);
     expect(cleared.appErrors).toEqual([]);
@@ -151,11 +151,41 @@ describe('diagnostics & Codex error monitoring', () => {
     expect(await readAppErrors(root)).toEqual([]);
 
     await writeFile(logFile, '2026-12-18T01:00:05.000Z error [AppServer] fresh failure\n', { encoding: 'utf8', flag: 'a' });
-    const after = await getDiagnosticsSummary(root, { LOCALAPPDATA: root });
+    const after = await getDiagnosticsSummary(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
     expect(after.codexErrorCount).toBe(1);
     expect(after.codexErrors[0]).toMatchObject({ level: 'error', message: '[AppServer] fresh failure' });
     // Explicit limit still works for callers that want a compact list.
-    const limited = await scanCodexLogs({ LOCALAPPDATA: root }, 1);
+    const limited = await scanCodexLogs({ LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') }, 1);
     expect(limited.errors).toHaveLength(1);
+  });
+
+  it('reads core log rows from logs_2.sqlite and reports realtime health', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codexvault-sqlitelog-'));
+    dirs.push(root);
+    const codexHome = join(root, 'codex-home');
+    await mkdir(codexHome, { recursive: true });
+    const sqlite = await import('node:sqlite');
+    const db = new sqlite.DatabaseSync(join(codexHome, 'logs_2.sqlite'));
+    db.exec('CREATE TABLE logs (id INTEGER PRIMARY KEY, ts INTEGER, level TEXT, target TEXT, feedback_log_body TEXT, file TEXT, line INTEGER)');
+    const insert = db.prepare('INSERT INTO logs VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const nowSec = Math.floor(Date.now() / 1000);
+    insert.run(1, nowSec - 30, 'ERROR', 'codex_api::endpoint::responses_websocket', 'span noise: failed to connect to Responses WebSocket stage=Unknown', 'responses_websocket.rs', 904);
+    insert.run(2, nowSec - 20, 'ERROR', 'codex_core::realtime_conversation', 'failed to start realtime conversation: stream disconnected before completion', 'realtime_conversation.rs', 1707);
+    insert.run(3, nowSec - 10, 'INFO', 'codex_api::endpoint::responses_websocket', 'connecting to wss://chatgpt.com/backend-api/codex/responses', 'responses_websocket.rs', 884);
+    db.close();
+
+    const env = { LOCALAPPDATA: root, CODEX_HOME: codexHome };
+    const summary = await getDiagnosticsSummary(root, env);
+    expect(summary.codexLogAvailable).toBe(true);
+    expect(summary.codexErrorCount).toBe(2);
+    expect(summary.codexReconnects?.count).toBe(1);
+    expect(summary.codexReconnects?.active).toBe(false);
+    expect(summary.codexRealtime?.voiceFailures).toBe(1);
+    expect(summary.codexRealtime?.streamFailures).toBe(1);
+    expect(summary.codexSources?.some((source) => source.key === 'sqlite' && source.available)).toBe(true);
+
+    const cleared = await clearDiagnostics(root, env, new Date());
+    expect(cleared.codexErrorCount).toBe(0);
+    expect(cleared.codexReconnects).toEqual({ count: 0, active: false });
   });
 });

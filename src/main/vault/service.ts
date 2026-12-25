@@ -93,6 +93,8 @@ export interface VaultServiceOptions {
   closeProcesses?: (processes: DetectedProcess[]) => Promise<ProcessCloseResult>;
   launchCodex?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
   resolveCodexProxy?: () => Promise<CodexLaunchConfig>;
+  /** False when the installed Codex reads the system proxy itself and must not receive injected variables. */
+  proxyInjection?: () => boolean;
   onChange?: (snapshot: VaultSnapshot) => void;
   onRefreshComplete?: (snapshot: VaultSnapshot, trigger: RefreshTrigger) => void;
   onSwitchProgress?: (event: SwitchProgressEvent) => void;
@@ -178,6 +180,7 @@ export class VaultService {
   private readonly processCloser?: (processes: DetectedProcess[]) => Promise<ProcessCloseResult>;
   private readonly codexLauncher?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
   private readonly resolveCodexProxy: () => Promise<CodexLaunchConfig>;
+  private readonly proxyInjection?: () => boolean;
   private readonly onChange?: (snapshot: VaultSnapshot) => void;
   private readonly onRefreshComplete?: (snapshot: VaultSnapshot, trigger: RefreshTrigger) => void;
   private readonly onSwitchProgress?: (event: SwitchProgressEvent) => void;
@@ -202,6 +205,7 @@ export class VaultService {
     this.resolveCodexProxy =
       options.resolveCodexProxy ??
       (() => resolveCodexLaunchConfig({ env: this.env, platform: this.platform as NodeJS.Platform }));
+    this.proxyInjection = options.proxyInjection;
     this.onChange = options.onChange;
     this.onRefreshComplete = options.onRefreshComplete;
     this.onSwitchProgress = options.onSwitchProgress;
@@ -993,9 +997,10 @@ export class VaultService {
     } catch {
       config = undefined;
     }
+    const inject = this.proxyInjection?.() !== false;
     return launchCodexApp(preferredPath, {
       env: this.env,
-      ...(config?.applied && config.proxyUrl ? { childEnv: config.env } : {})
+      ...(inject && config?.applied && config.proxyUrl ? { childEnv: config.env } : {})
     });
   }
 
@@ -1104,8 +1109,10 @@ export class VaultService {
       preferredPath =
         closeResult.paths.find((item) => /[\\/]app[\\/](chatgpt|codex)\.exe$/i.test(item)) ?? closeResult.paths[0];
     }
+    const inject = this.proxyInjection?.() !== false;
     const launch = await (
-      this.codexLauncher ?? ((path?: string) => launchCodexApp(path, { env: this.env, childEnv: config.env }))
+      this.codexLauncher ??
+      ((path?: string) => launchCodexApp(path, { env: this.env, ...(inject ? { childEnv: config.env } : {}) }))
     )(preferredPath).catch(
       (err: unknown): ProcessLaunchResult => ({ launched: false, error: err instanceof Error ? err.message : '打开失败' })
     );
@@ -1117,14 +1124,16 @@ export class VaultService {
     const reachable = await checkTcpReachable(config.proxyUrl, 900).catch(() => false);
     const host = proxyHostLabel(config.proxyUrl);
     const action = wasRunning ? '重启' : '打开';
-    const message = reachable
-      ? '已应用系统代理 ' + host + ' 并' + action + ' Codex'
-      : '已应用系统代理 ' + host + ' 并' + action + ' Codex（代理当前未启动，启动后 Codex 将自动恢复连接）';
+    const message = !inject
+      ? '已' + action + ' Codex（新版 Codex 直接读取系统代理 ' + host + '，未注入代理环境变量）'
+      : reachable
+        ? '已应用系统代理 ' + host + ' 并' + action + ' Codex'
+        : '已应用系统代理 ' + host + ' 并' + action + ' Codex（代理当前未启动，启动后 Codex 将自动恢复连接）';
     const result: CodexNetworkRepairResult = {
       wasRunning,
       launched: true,
       envApplied: launch.envApplied === true,
-      message,
+      message: message + (launch.warning ? '（' + launch.warning + '）' : ''),
       snapshot
     };
     result.proxyUrl = config.proxyUrl;
@@ -1301,7 +1310,16 @@ export class VaultService {
       const latestTarget = this.store.getAccount(accountId);
       if (!latestTarget) throw new VaultValidationError('账户不存在或已被移除。');
       const latestSecret = this.store.decryptSecret(latestTarget);
-      const payload = serializeCodexAuth(latestSecret, latestTarget.accountId, latestTarget.lastRefreshedAt ?? nowIso);
+      // Keep fields the installed Codex added (auth_mode and anything newer) so a switch cannot strip capabilities.
+      let authBase: unknown;
+      if (currentRaw !== undefined) {
+        try {
+          authBase = JSON.parse(currentRaw);
+        } catch {
+          authBase = undefined;
+        }
+      }
+      const payload = serializeCodexAuth(latestSecret, latestTarget.accountId, latestTarget.lastRefreshedAt ?? nowIso, authBase);
       const rollback = async (): Promise<void> => {
         try {
           if (currentRaw !== undefined) await atomicWriteFile(authPath, currentRaw);

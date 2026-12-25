@@ -7,6 +7,8 @@ const execFileAsync = promisify(execFile);
 export interface SystemProxyInfo {
   url: string;
   source: 'env' | 'windows' | 'macos' | 'override';
+  /** Hosts / ranges the OS proxy already bypasses; preserved when CodexVault has to inject a proxy. */
+  bypass?: string[];
 }
 
 export interface CodexLaunchConfig {
@@ -56,6 +58,14 @@ export function parseWindowsProxyServer(raw?: string | null): string | undefined
   return undefined;
 }
 
+/** Parses the Windows ProxyOverride bypass list ("*zhihu.com;localhost;10.*;<local>"). */
+export function parseWindowsProxyOverride(raw?: string | null): string[] {
+  return (raw ?? '')
+    .split(/[;,]/)
+    .map((item) => item.trim())
+    .filter((item) => item && item.toLowerCase() !== '<local>');
+}
+
 /** Parses `reg query ... "Internet Settings"` output; returns the proxy only when ProxyEnable is on. */
 export function parseWindowsProxyRegistry(stdout: string): SystemProxyInfo | undefined {
   const enableMatch = /^\s*ProxyEnable\s+REG_DWORD\s+0x([0-9a-f]+)\s*$/im.exec(stdout);
@@ -63,7 +73,10 @@ export function parseWindowsProxyRegistry(stdout: string): SystemProxyInfo | und
   if (parseInt(enableMatch[1], 16) === 0) return undefined;
   const serverMatch = /^\s*ProxyServer\s+REG_SZ\s+(.+?)\s*$/im.exec(stdout);
   const url = parseWindowsProxyServer(serverMatch?.[1]);
-  return url ? { url, source: 'windows' } : undefined;
+  if (!url) return undefined;
+  const overrideMatch = /^\s*ProxyOverride\s+REG_SZ\s+(.+?)\s*$/im.exec(stdout);
+  const bypass = parseWindowsProxyOverride(overrideMatch?.[1]);
+  return { url, source: 'windows', ...(bypass.length ? { bypass } : {}) };
 }
 
 /** Parses macOS `scutil --proxy` output (HTTP/HTTPS proxies only). */
@@ -128,26 +141,32 @@ export async function detectSystemProxy(options: DetectSystemProxyOptions = {}):
  * NO_PROXY for the Codex child process: keep localhost exceptions, add the usual loopback entries,
  * and drop wildcard / OpenAI entries so an inherited NO_PROXY cannot defeat the injected proxy.
  */
-export function mergeCodexNoProxy(raw?: string | null): string {
+export function mergeCodexNoProxy(raw?: string | null, extra?: string[]): string {
   const parts: string[] = [];
-  for (const item of (raw ?? '').split(',')) {
-    const value = item.trim();
-    if (!value) continue;
+  const push = (value: string): void => {
+    if (!parts.some((item) => item.toLowerCase() === value.toLowerCase())) parts.push(value);
+  };
+  const keep = (value: string): boolean => {
     const lower = value.toLowerCase().replace(/^\./, '');
-    if (
+    return !(
       lower === '*' ||
+      lower === '<local>' ||
       lower === 'chatgpt.com' ||
       lower.endsWith('.chatgpt.com') ||
       lower === 'openai.com' ||
       lower.endsWith('.openai.com')
-    ) {
-      continue;
-    }
-    parts.push(value);
+    );
+  };
+  for (const item of (raw ?? '').split(',')) {
+    const value = item.trim();
+    if (value && keep(value)) push(value);
   }
-  for (const required of ['localhost', '127.0.0.1', '::1']) {
-    if (!parts.some((item) => item.toLowerCase() === required)) parts.push(required);
+  // Local-network bypasses from the OS proxy must survive, otherwise LAN / Skydive / local-executor traffic breaks.
+  for (const item of extra ?? []) {
+    const value = item.trim();
+    if (value && keep(value)) push(value);
   }
+  for (const required of ['localhost', '127.0.0.1', '::1']) push(required);
   return parts.join(',');
 }
 
@@ -156,7 +175,11 @@ export function mergeCodexNoProxy(raw?: string | null): string {
  * (wss://codex-cloud-backend.chatgpt.com) and Rust/Node children route through the system proxy.
  * Codex only enables proxy routing for that WebSocket when NODE_USE_ENV_PROXY=1 and HTTPS_PROXY is set.
  */
-export function buildCodexLaunchEnv(baseEnv: NodeJS.ProcessEnv, proxyUrl?: string | null): CodexLaunchConfig {
+export function buildCodexLaunchEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  proxyUrl?: string | null,
+  options: { bypass?: string[] } = {}
+): CodexLaunchConfig {
   const url = normalizeHttpProxyUrl(proxyUrl);
   if (!url) return { env: { ...baseEnv }, applied: false };
   const env: NodeJS.ProcessEnv = { ...baseEnv };
@@ -165,7 +188,7 @@ export function buildCodexLaunchEnv(baseEnv: NodeJS.ProcessEnv, proxyUrl?: strin
   env.HTTP_PROXY = url;
   env.http_proxy = url;
   env.NODE_USE_ENV_PROXY = '1';
-  const noProxy = mergeCodexNoProxy(baseEnv.NO_PROXY ?? baseEnv.no_proxy);
+  const noProxy = mergeCodexNoProxy(baseEnv.NO_PROXY ?? baseEnv.no_proxy, options.bypass);
   env.NO_PROXY = noProxy;
   env.no_proxy = noProxy;
   return { env, applied: true, proxyUrl: url };
@@ -175,7 +198,7 @@ export async function resolveCodexLaunchConfig(
   options: DetectSystemProxyOptions & { env: NodeJS.ProcessEnv }
 ): Promise<CodexLaunchConfig> {
   const info = await detectSystemProxy(options).catch(() => undefined);
-  const config = buildCodexLaunchEnv(options.env, info?.url);
+  const config = buildCodexLaunchEnv(options.env, info?.url, info?.bypass ? { bypass: info.bypass } : {});
   if (config.proxyUrl && info) config.proxySource = info.source;
   return config;
 }

@@ -84,6 +84,37 @@ describe('user-level proxy environment', () => {
     expect(registry.values.NO_PROXY).toBe('localhost,127.0.0.1,::1');
   });
 
+  it('force-clears leftover managed variables when the state file is gone', async () => {
+    const registry = fakeRegistry({
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      NODE_USE_ENV_PROXY: '1',
+      NO_PROXY: 'localhost,127.0.0.1,::1'
+    });
+    const cleared = await clearUserProxyEnv({
+      platform: 'win32',
+      run: registry.run,
+      statePath: join('missing', 'user-proxy-env.json'),
+      force: true
+    });
+    expect(cleared.changed).toBe(true);
+    expect(registry.values.HTTPS_PROXY).toBeUndefined();
+    expect(registry.values.HTTP_PROXY).toBeUndefined();
+    expect(registry.values.NODE_USE_ENV_PROXY).toBeUndefined();
+    // Without a state file the previous NO_PROXY cannot be known, so it stays untouched.
+    expect(registry.values.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+
+    const foreign = fakeRegistry({ HTTPS_PROXY: 'http://10.0.0.9:8888' });
+    const untouched = await clearUserProxyEnv({
+      platform: 'win32',
+      run: foreign.run,
+      statePath: join('missing', 'user-proxy-env.json'),
+      force: true
+    });
+    expect(untouched.changed).toBe(false);
+    expect(foreign.values.HTTPS_PROXY).toBe('http://10.0.0.9:8888');
+  });
+
   it('does nothing without a recorded state and on unsupported platforms', async () => {
     const dir = await makeTempDir('codexvault-userenv-');
     dirs.push(dir);

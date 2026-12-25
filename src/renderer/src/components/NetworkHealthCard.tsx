@@ -294,11 +294,16 @@ export function NetworkHealthCard({
       </div>
 
       <div className="network-card__footer">
-        <span className="network-card__env">
-          {health.userEnv.supported
-            ? '用户级代理环境变量：' + (health.userEnv.applied ? '已写入 ' + (health.userEnv.values.HTTPS_PROXY ?? '') : '未写入')
-            : '当前系统不支持写入用户级代理环境变量'}
+        <span className="network-card__env" title={health.realtime?.advice ?? health.codex?.injectionDetail}>
+          {health.codex?.injection === 'native'
+            ? '代理注入：已停用（新版 Codex 读取系统代理）'
+            : health.userEnv.supported
+              ? '用户级代理环境变量：' + (health.userEnv.applied ? '已写入 ' + (health.userEnv.values.HTTPS_PROXY ?? '') : '未写入')
+              : '当前系统不支持写入用户级代理环境变量'}
           {' · '}自动重启代理：{health.autoRestartProxy ? '开' : '关'}
+          {health.realtime && health.realtime.voiceFailures + health.realtime.streamFailures > 0
+            ? ' · 实时通道异常 ' + (health.realtime.voiceFailures + health.realtime.streamFailures) + ' 次'
+            : ''}
         </span>
         <div className="network-card__buttons">
           <button type="button" className="btn btn--secondary btn--xs" onClick={onRepairCodex} disabled={busy !== null || loading}>

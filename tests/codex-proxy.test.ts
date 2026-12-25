@@ -5,6 +5,7 @@ import {
   checkTcpReachable,
   detectSystemProxy,
   mergeCodexNoProxy,
+  parseWindowsProxyOverride,
   normalizeHttpProxyUrl,
   parseScutilProxy,
   parseWindowsProxyRegistry,
@@ -99,6 +100,24 @@ describe('codex system proxy detection and launch env', () => {
     expect(config.proxySource).toBe('windows');
     expect(config.env.NODE_USE_ENV_PROXY).toBe('1');
     expect(config.env.NO_PROXY).toBe('localhost,127.0.0.1,::1');
+  });
+
+  it('keeps OS proxy bypass entries and parses ProxyOverride', () => {
+    expect(parseWindowsProxyOverride('*zhihu.com;localhost;<local>;10.*')).toEqual(['*zhihu.com', 'localhost', '10.*']);
+    const withOverride =
+      '    ProxyEnable    REG_DWORD    0x1\n' +
+      '    ProxyServer    REG_SZ    127.0.0.1:7890\n' +
+      '    ProxyOverride    REG_SZ    *zhihu.com;localhost;10.*\n';
+    expect(parseWindowsProxyRegistry(withOverride)).toEqual({
+      url: 'http://127.0.0.1:7890',
+      source: 'windows',
+      bypass: ['*zhihu.com', 'localhost', '10.*']
+    });
+    expect(mergeCodexNoProxy('localhost', ['*.local', '10.*', 'chatgpt.com', '<local>'])).toBe(
+      'localhost,*.local,10.*,127.0.0.1,::1'
+    );
+    const env = buildCodexLaunchEnv({}, '127.0.0.1:7890', { bypass: ['192.168.*'] });
+    expect(env.env.NO_PROXY).toBe('192.168.*,localhost,127.0.0.1,::1');
   });
 
   it('checks proxy TCP reachability against a live local port', async () => {

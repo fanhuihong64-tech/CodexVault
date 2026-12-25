@@ -14,6 +14,10 @@ export interface UserProxyEnvOptions {
   /** Where the previously applied values are remembered so clearing can restore the user's own NO_PROXY. */
   statePath?: string;
   now?: () => Date;
+  /** Local-network bypass entries from the OS proxy that must stay in NO_PROXY. */
+  bypass?: string[];
+  /** Remove managed variables even when the state file is gone (upgrade cleanup). */
+  force?: boolean;
 }
 
 export interface UserProxyEnvStateFile {
@@ -46,14 +50,14 @@ export function parseRegEnvironment(stdout: string): Record<string, string> {
   return values;
 }
 
-export function buildUserProxyEnv(proxyUrl: string, existingNoProxy?: string): Record<string, string> {
+export function buildUserProxyEnv(proxyUrl: string, existingNoProxy?: string, bypass?: string[]): Record<string, string> {
   const url = normalizeHttpProxyUrl(proxyUrl);
   if (!url) throw new Error('代理地址无效，无法写入用户级环境变量。');
   return {
     HTTPS_PROXY: url,
     HTTP_PROXY: url,
     NODE_USE_ENV_PROXY: '1',
-    [NO_PROXY_KEY]: mergeCodexNoProxy(existingNoProxy)
+    [NO_PROXY_KEY]: mergeCodexNoProxy(existingNoProxy, bypass)
   };
 }
 
@@ -130,7 +134,7 @@ export async function applyUserProxyEnv(
     previousState && current[NO_PROXY_KEY] === previousState.applied[NO_PROXY_KEY]
       ? previousState.previousNoProxy ?? undefined
       : current[NO_PROXY_KEY];
-  const desired = buildUserProxyEnv(proxyUrl, baseNoProxy);
+  const desired = buildUserProxyEnv(proxyUrl, baseNoProxy, options.bypass);
   let changed = false;
   for (const [key, value] of Object.entries(desired)) {
     if (current[key] === value) continue;
@@ -149,13 +153,32 @@ export async function applyUserProxyEnv(
   return { changed, values: desired };
 }
 
-export async function clearUserProxyEnv(options: UserProxyEnvOptions = {}): Promise<{ changed: boolean }> {
+/** Reads the record of what CodexVault wrote, so upgrade cleanup can report what it found. */
+export async function readUserProxyEnvState(statePath: string | undefined): Promise<UserProxyEnvStateFile | undefined> {
+  return readState(statePath);
+}
+
+export async function clearUserProxyEnv(options: UserProxyEnvOptions = {}): Promise<{ changed: boolean; detail?: string }> {
   const platform = options.platform ?? process.platform;
   if (!isUserEnvSupported(platform)) return { changed: false };
   const run = options.run ?? defaultRunner;
   const state = await readState(options.statePath);
-  if (!state) return { changed: false };
   const current = await readUserProxyEnv({ ...options, run });
+  if (!state) {
+    if (!options.force) return { changed: false };
+    // Without a state file only remove values that clearly come from CodexVault; NO_PROXY is left untouched.
+    const looksManaged =
+      current.NODE_USE_ENV_PROXY === '1' && !!current.HTTPS_PROXY && current.HTTPS_PROXY === current.HTTP_PROXY;
+    if (!looksManaged) return { changed: false, detail: '未发现 CodexVault 写入的代理变量' };
+    let forced = false;
+    for (const key of MANAGED_KEYS) {
+      if (current[key] === undefined) continue;
+      await run('reg.exe', ['delete', REG_KEY, '/v', key, '/f']);
+      forced = true;
+    }
+    if (forced) await broadcastEnvironmentChange({ ...options, run });
+    return { changed: forced, detail: forced ? '已移除遗留的代理变量（未找到状态文件，NO_PROXY 保持原样）' : undefined };
+  }
   let changed = false;
   for (const key of MANAGED_KEYS) {
     if (current[key] === undefined || current[key] !== state.applied[key]) continue;
@@ -174,5 +197,5 @@ export async function clearUserProxyEnv(options: UserProxyEnvOptions = {}): Prom
     await fs.rm(options.statePath as string, { force: true }).catch(() => undefined);
     await broadcastEnvironmentChange({ ...options, run });
   }
-  return { changed };
+  return { changed, detail: changed ? '已移除代理变量并还原 NO_PROXY' : '代理变量与记录不一致，未做改动' };
 }

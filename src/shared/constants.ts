@@ -39,6 +39,8 @@ export const IPC = {
   networkProbe: 'network:probe',
   networkCleanup: 'network:cleanup',
   networkRestartProxy: 'network:restart-proxy',
+  codexCapabilities: 'codex:capabilities',
+  legacyCleanup: 'legacy:cleanup',
   networkStatusEvent: 'network:updated',
   codexNetworkEvent: 'codex:network-event',
   updateSettings: 'vault:update-settings',

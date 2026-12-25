@@ -27,6 +27,8 @@ export interface CodexNetworkGuardOptions {
   restartProxy: (probe: NetworkProbeResult) => Promise<{ ok: boolean; message: string }>;
   flushDns: () => Promise<{ ok: boolean; message?: string }>;
   syncUserEnv: (probe: NetworkProbeResult, enabled: boolean) => Promise<{ changed: boolean; message?: string }>;
+  /** When blocked, automatic restarts are skipped so active voice / Skydive sessions are never interrupted. */
+  isRestartBlocked?: () => Promise<{ blocked: boolean; reason?: string }> | { blocked: boolean; reason?: string };
   onEvent?: (event: CodexNetworkGuardEvent) => void;
   onProbe?: (probe: NetworkProbeResult) => void;
 }
@@ -162,6 +164,16 @@ export class CodexNetworkGuard {
     return this.lastProbe;
   }
 
+  private async restartBlockReason(): Promise<string | undefined> {
+    if (!this.options.isRestartBlocked) return undefined;
+    try {
+      const result = await this.options.isRestartBlocked();
+      return result?.blocked ? result.reason ?? '检测到活跃的语音或 Skydive 会话' : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private nextDelay(): number {
     return this.lastProbe && this.lastProbe.severity === 'ok' ? this.healthyIntervalMs : this.intervalMs;
   }
@@ -270,6 +282,16 @@ export class CodexNetworkGuard {
     if (probe.cause === 'proxy-down') {
       this.streak = 0;
       this.upstreamStreak = 0;
+      const blockedDown = await this.restartBlockReason();
+      if (blockedDown) {
+        this.emitThrottled('restart-blocked', {
+          type: 'needs-repair',
+          message: blockedDown + '，已暂停自动重启代理。',
+          ...(probe.proxy.url ? { proxyUrl: probe.proxy.url } : {}),
+          probe
+        });
+        return;
+      }
       if (settings.autoRestartProxy && this.canRestartProxy(nowMs)) {
         await this.restartProxy(probe, nowMs);
       } else {
@@ -281,6 +303,16 @@ export class CodexNetworkGuard {
     if (probe.cause === 'proxy-upstream') {
       this.streak = 0;
       this.upstreamStreak += 1;
+      const blockedUpstream = await this.restartBlockReason();
+      if (blockedUpstream) {
+        this.emitThrottled('restart-blocked', {
+          type: 'needs-repair',
+          message: blockedUpstream + '，已暂停自动重启代理。',
+          ...(probe.proxy.url ? { proxyUrl: probe.proxy.url } : {}),
+          probe
+        });
+        return;
+      }
       if (settings.autoRestartProxy && this.upstreamStreak >= this.confirmTicks && this.canRestartProxy(nowMs)) {
         this.upstreamStreak = 0;
         await this.restartProxy(probe, nowMs);
@@ -311,6 +343,16 @@ export class CodexNetworkGuard {
       if (!probe.codex.running) {
         // Nothing to restart: Codex is not running, so stale reconnect logs must not trigger a repair.
         this.streak = 0;
+        return;
+      }
+      const blockedRepair = await this.restartBlockReason();
+      if (blockedRepair) {
+        this.streak = 0;
+        this.emitThrottled('restart-blocked', {
+          type: 'needs-repair',
+          message: blockedRepair + '，已暂停自动重启 Codex。',
+          probe
+        });
         return;
       }
       const lastMs = probe.codex.lastReconnectAt ? Date.parse(probe.codex.lastReconnectAt) : Number.NaN;

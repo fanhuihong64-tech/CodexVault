@@ -9,6 +9,7 @@ import { BackupModal } from './BackupModal';
 import { DiagnosticsModal } from './DiagnosticsModal';
 import { CloudModal } from './CloudModal';
 import { CloudAccountsModal } from './CloudAccountsModal';
+import { CodexAdaptationCard } from './CodexAdaptationCard';
 import { RestoreReportModal } from './RestoreReportModal';
 
 interface SettingsPageProps {
@@ -418,6 +419,8 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
               </div>
             </div>
           </section>
+
+          <CodexAdaptationCard onNotify={onNotify} />
 
           <section className="card settings-section">
             <div className="settings-section__head">

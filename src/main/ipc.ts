@@ -5,6 +5,8 @@ import { IPC } from '../shared/constants';
 import type {
   AddCredentialInput,
   ApiResult,
+  CodexCapabilities,
+  LegacyCleanupResult,
   BackupExportResult,
   BackupImportResult,
   CloudBackupInput,
@@ -26,6 +28,7 @@ import type { NetworkMonitor } from './vault/network-monitor';
 import { OpenAIRequestError } from './vault/openai-client';
 import type { VaultService } from './vault/service';
 import { VaultValidationError } from './vault/store';
+import { unknownCapabilities } from './vault/codex-capabilities';
 
 const ALLOWED_EXTERNAL_HOSTS = new Set([
   'chatgpt.com',
@@ -90,7 +93,9 @@ export interface RegisterIpcOptions {
     probe: () => Promise<NetworkHealthSnapshot>;
     cleanup: () => Promise<NetworkCleanupResult>;
     restartProxy: () => Promise<NetworkRestartProxyResult>;
+    legacyCleanup?: () => Promise<LegacyCleanupResult>;
   };
+  codexCapabilities?: () => CodexCapabilities | Promise<CodexCapabilities>;
 }
 
 export function registerIpc(options: RegisterIpcOptions): void {
@@ -277,6 +282,17 @@ export function registerIpc(options: RegisterIpcOptions): void {
       });
       if (deleted.removedLocal) options.onSettingsChanged?.(deleted.snapshot);
       return deleted;
+    })
+  );
+
+  ipcMain.handle(IPC.codexCapabilities, () =>
+    Promise.resolve(options.codexCapabilities?.()).then((caps) => caps ?? unknownCapabilities())
+  );
+
+  ipcMain.handle(IPC.legacyCleanup, () =>
+    guard(async () => {
+      if (!options.networkHealth.legacyCleanup) throw new VaultValidationError('当前版本不支持彻底清理。');
+      return options.networkHealth.legacyCleanup();
     })
   );
 

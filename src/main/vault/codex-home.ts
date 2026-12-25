@@ -102,22 +102,40 @@ export function historyEquals(before: HistoryInspection, after: HistoryInspectio
   return TRACKED_FILES.every((name) => before.tracked[name] === after.tracked[name]);
 }
 
-export function serializeCodexAuth(secret: SecretPayload, fallbackAccountId: string | undefined, lastRefresh: string): string {
+/** Keys CodexVault owns; everything else in auth.json belongs to the installed Codex build and is preserved. */
+const MANAGED_AUTH_KEYS = new Set(['OPENAI_API_KEY', 'tokens', 'last_refresh']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Builds the auth.json content for an account switch.
+ * `base` is the current auth.json object: fields the installed Codex added (auth_mode and anything newer)
+ * are carried over so a switch never strips capabilities from the running build.
+ */
+export function serializeCodexAuth(
+  secret: SecretPayload,
+  fallbackAccountId: string | undefined,
+  lastRefresh: string,
+  base?: unknown
+): string {
   const tokens: Record<string, string> = {};
   if (secret.idToken) tokens.id_token = secret.idToken;
   if (secret.accessToken) tokens.access_token = secret.accessToken;
   if (secret.refreshToken) tokens.refresh_token = secret.refreshToken;
   const accountId = secret.accountId ?? fallbackAccountId;
   if (accountId) tokens.account_id = accountId;
-  return JSON.stringify(
-    {
-      OPENAI_API_KEY: null,
-      tokens,
-      last_refresh: lastRefresh
-    },
-    null,
-    2
-  ) + '\n';
+  const root: Record<string, unknown> = {};
+  if (isRecord(base)) {
+    for (const [key, value] of Object.entries(base)) {
+      if (!MANAGED_AUTH_KEYS.has(key)) root[key] = value;
+    }
+  }
+  root.OPENAI_API_KEY = null;
+  root.tokens = tokens;
+  root.last_refresh = lastRefresh;
+  return JSON.stringify(root, null, 2) + '\n';
 }
 
 /** Atomic replace with rollback-friendly semantics: the old file is only replaced after the temp file is complete. */

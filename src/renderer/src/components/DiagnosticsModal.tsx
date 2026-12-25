@@ -166,6 +166,16 @@ export function DiagnosticsModal({ onClose, onNotify }: DiagnosticsModalProps) {
             应用异常 <b>{summary ? appErrors.length : '—'}</b>
           </span>
           {summary && <span className="diag-chip diag-chip--plain">{summary.codexLogAvailable ? '日志已检测' : '未找到日志目录'}</span>}
+          {summary?.codexSources?.map((source) => (
+            <span key={source.key + source.path} className={'diag-chip diag-chip--plain' + (source.available ? '' : ' is-warn')}>
+              {source.label}：{source.available ? '可用' : '缺失'}
+            </span>
+          ))}
+          {summary?.codexRealtime && summary.codexRealtime.voiceFailures + summary.codexRealtime.streamFailures > 0 && (
+            <span className="diag-chip is-warn">
+              实时通道异常 <b>{summary.codexRealtime.voiceFailures + summary.codexRealtime.streamFailures}</b>
+            </span>
+          )}
         </div>
 
         <div className="diag-modal__body">

@@ -109,6 +109,42 @@ function harness() {
   };
 }
 
+describe('CodexNetworkGuard restart protection', () => {
+  it('skips automatic Codex and proxy restarts while a voice or Skydive session is active', async () => {
+    const events: CodexNetworkGuardEvent[] = [];
+    const repairs: number[] = [];
+    const proxyRestarts: number[] = [];
+    let nowMs = NOW;
+    const guard = new CodexNetworkGuard({
+      intervalMs: 60_000,
+      startupDelayMs: 60_000,
+      confirmTicks: 1,
+      now: () => new Date(nowMs),
+      probe: async () => reconnectProbe(nowMs),
+      getSettings: () => ({ autoRepairCodexNetwork: true, autoRestartProxy: true, codexGlobalProxyEnv: false }),
+      repairCodex: async () => {
+        repairs.push(1);
+        return { message: 'repaired' };
+      },
+      restartProxy: async () => {
+        proxyRestarts.push(1);
+        return { ok: true, message: 'restarted' };
+      },
+      flushDns: async () => ({ ok: true }),
+      syncUserEnv: async () => ({ changed: false }),
+      isRestartBlocked: async () => ({ blocked: true, reason: '检测到正在运行的 Skydive 会话' }),
+      onEvent: (event) => events.push(event)
+    });
+
+    await guard.tick();
+    expect(repairs).toHaveLength(0);
+    expect(events.some((event) => event.type === 'needs-repair' && event.message.includes('Skydive'))).toBe(true);
+
+    await guard.tick();
+    expect(proxyRestarts).toHaveLength(0);
+  });
+});
+
 describe('CodexNetworkGuard (self-adjusting)', () => {
   it('stays silent on a healthy probe and keeps the user environment in sync', async () => {
     const h = harness();

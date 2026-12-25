@@ -4,6 +4,8 @@ import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { APP_NAME, IPC } from '../shared/constants';
 import type {
+  CodexCapabilities,
+  LegacyCleanupResult,
   NetworkCleanupResult,
   NetworkHealthSnapshot,
   NetworkProbeResult,
@@ -14,7 +16,10 @@ import type {
 } from '../shared/types';
 import { isSafeExternalUrl, registerIpc } from './ipc';
 import { NetworkMonitor } from './vault/network-monitor';
-import { appendDiagnostic, readCodexReconnectState } from './vault/diagnostics';
+import { appendDiagnostic, readCodexReconnectState, readCodexRealtimeState, readNativeAppStates } from './vault/diagnostics';
+import { detectCodexCapabilities, unknownCapabilities } from './vault/codex-capabilities';
+import { readSqliteLogRows, resolveCodexHomeForLogs } from './vault/codex-logs';
+import { runLegacyCleanup } from './vault/legacy-cleanup';
 import { BackgroundKeeper } from './vault/background-keeper';
 import { BackupPassphraseStore } from './vault/passphrase-store';
 import { CodexNetworkGuard } from './vault/codex-network-guard';
@@ -24,7 +29,7 @@ import { appendNetworkHistory, readNetworkHistory, summarizeNetworkHistory, toHi
 import { applyUserProxyEnv, clearUserProxyEnv, isUserEnvSupported, readUserProxyEnv } from './vault/user-proxy-env';
 import { readOwnerRecord, restartProxyProcess, toOwnerRecord, writeOwnerRecord, type ProxyOwnerRecord } from './vault/proxy-process';
 import { flushDnsCache, runNetworkCleanup } from './vault/network-cleanup';
-import { detectCodexProcesses } from './vault/process-detect';
+import { detectCodexProcesses, isPidAlive } from './vault/process-detect';
 import { createElectronCrypto } from './vault/electron-crypto';
 import { CloudService } from './vault/cloud-service';
 import { LanzouController } from './vault/lanzou-controller';
@@ -59,6 +64,7 @@ let service: VaultService;
 let loginController: LoginController | null = null;
 let lanzouController: LanzouController | null = null;
 let networkMonitor: NetworkMonitor | null = null;
+let codexCapabilities: CodexCapabilities = unknownCapabilities();
 const notifiedLowSignatures = new Map<string, string>();
 
 function resolveResource(fileName: string): string {
@@ -335,6 +341,7 @@ async function bootstrap(): Promise<void> {
     platform: process.platform,
     appVersion: app.getVersion(),
     encryptionAvailable: () => cryptoProvider.isAvailable(),
+    proxyInjection: () => !codexCapabilities.nativeSystemProxy,
     onChange: (snapshot) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.snapshotEvent, snapshot);
@@ -424,6 +431,23 @@ async function bootstrap(): Promise<void> {
   const userEnvEnabled = userEnvSupported && process.env.CODEXVAULT_DISABLE_USER_ENV !== '1';
   const proxyOwnerPath = join(dataDir, 'logs', 'network-proxy.json');
   const userEnvStatePath = join(dataDir, 'logs', 'user-proxy-env.json');
+  const capabilitiesStatePath = join(dataDir, 'logs', 'codex-capabilities.json');
+
+  const refreshCapabilities = async (): Promise<CodexCapabilities> => {
+    const detected = await detectCodexCapabilities({
+      env: process.env,
+      platform: process.platform,
+      statePath: capabilitiesStatePath
+    }).catch((err: unknown) => unknownCapabilities(new Date(), err instanceof Error ? err.message : String(err)));
+    codexCapabilities = detected;
+    return detected;
+  };
+
+  void refreshCapabilities().then((caps) => {
+    if (!caps.nativeSystemProxy) return;
+    // New Codex reads the OS proxy itself: drop the variables earlier versions wrote so they cannot override its bypass list.
+    void clearUserProxyEnv({ platform: process.platform, statePath: userEnvStatePath, force: true }).catch(() => undefined);
+  });
   let cachedOwner: { record: ProxyOwnerRecord; at: number } | null = null;
 
   const runProbe = async (): Promise<NetworkProbeResult> => {
@@ -499,12 +523,21 @@ async function bootstrap(): Promise<void> {
   const syncUserEnv = async (probe: NetworkProbeResult, enabled: boolean): Promise<{ changed: boolean; message?: string }> => {
     if (!userEnvEnabled) return { changed: false };
     const options = { platform: process.platform, statePath: userEnvStatePath };
+    if (codexCapabilities.nativeSystemProxy) {
+      // New Codex builds read the OS proxy themselves; injected variables only override their bypass list.
+      const cleared = await clearUserProxyEnv({ ...options, force: true }).catch(() => ({ changed: false }));
+      return cleared.changed
+        ? { changed: true, message: '新版 Codex 直接读取系统代理，已移除用户级代理环境变量。' }
+        : { changed: false };
+    }
+    const info = await detectSystemProxy({ env: process.env, platform: process.platform }).catch(() => undefined);
+    const applyOptions = { ...options, ...(info?.bypass ? { bypass: info.bypass } : {}) };
     if (!enabled || !probe.proxy.configured || !probe.proxy.url) {
       const cleared = await clearUserProxyEnv(options).catch(() => ({ changed: false }));
       if (!cleared.changed) return { changed: false };
       return { changed: true, message: enabled ? '系统代理已关闭，已移除用户级代理环境变量。' : '已移除 CodexVault 写入的用户级代理环境变量。' };
     }
-    const applied = await applyUserProxyEnv(probe.proxy.url, options).catch(() => ({ changed: false, values: {} }));
+    const applied = await applyUserProxyEnv(probe.proxy.url, applyOptions).catch(() => ({ changed: false, values: {} }));
     return applied.changed ? { changed: true, message: '已更新用户级代理环境变量，新启动的 Codex 将自动带代理。' } : { changed: false };
   };
 
@@ -521,13 +554,26 @@ async function bootstrap(): Promise<void> {
     for (const key of ['HTTPS_PROXY', 'HTTP_PROXY', 'NODE_USE_ENV_PROXY', 'NO_PROXY']) {
       if (values[key] !== undefined) userValues[key] = values[key];
     }
+    const realtime = await readCodexRealtimeState(process.env).catch(() => undefined);
+    const injection = codexCapabilities.nativeSystemProxy
+      ? 'native'
+      : settings.codexGlobalProxyEnv
+        ? 'legacy'
+        : 'off';
+    const injectionDetail = codexCapabilities.nativeSystemProxy
+      ? '新版 Codex 自行读取系统代理，CodexVault 不再注入代理环境变量。'
+      : settings.codexGlobalProxyEnv
+        ? '当前 Codex 需要注入代理环境变量才能走系统代理。'
+        : '已关闭代理环境变量注入。';
     return {
       probe: current,
       history,
       userEnv: { supported: userEnvSupported, applied: values.NODE_USE_ENV_PROXY === '1' && Boolean(values.HTTPS_PROXY), values: userValues },
       proxyControlEnabled,
       autoRestartProxy: settings.autoRestartProxy,
-      codexGlobalProxyEnv: settings.codexGlobalProxyEnv
+      codexGlobalProxyEnv: settings.codexGlobalProxyEnv,
+      codex: { capabilities: codexCapabilities, injection, injectionDetail },
+      ...(realtime ? { realtime } : {})
     };
   };
 
@@ -541,6 +587,23 @@ async function bootstrap(): Promise<void> {
     restartProxy,
     flushDns,
     syncUserEnv,
+    isRestartBlocked: async () => {
+      const apps = await readNativeAppStates(process.env).catch(() => []);
+      const alive: string[] = [];
+      for (const app of apps) {
+        if (app.exited) continue;
+        if (await isPidAlive(app.pid, process.platform).catch(() => false)) alive.push(app.name);
+      }
+      if (alive.length) return { blocked: true, reason: '检测到正在运行的 ' + alive.join('、') + ' 会话' };
+      const rows = await readSqliteLogRows(resolveCodexHomeForLogs(process.env), { limit: 200 }).catch(() => ({
+        available: false,
+        rows: [],
+        maxId: 0
+      }));
+      const nowSec = Math.floor(Date.now() / 1000);
+      const voiceActive = rows.rows.some((row) => row.target.includes('realtime') && nowSec - Number(row.ts) <= 180);
+      return voiceActive ? { blocked: true, reason: '检测到进行中的实时语音会话' } : { blocked: false };
+    },
     onEvent: (event) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.codexNetworkEvent, event);
@@ -561,6 +624,33 @@ async function bootstrap(): Promise<void> {
 
   const networkHealth = {
     probe: () => buildHealthSnapshot(),
+    legacyCleanup: async (): Promise<LegacyCleanupResult> => {
+      const result = await runLegacyCleanup({
+        dataDir,
+        clearUserEnv: async () => {
+          const cleared = await clearUserProxyEnv({
+            platform: process.platform,
+            statePath: userEnvStatePath,
+            force: true
+          }).catch((err: unknown) => ({ changed: false, detail: err instanceof Error ? err.message : String(err) }));
+          return cleared;
+        },
+        migrateSettings: async () => {
+          if (!codexCapabilities.nativeSystemProxy) return { changed: false, detail: '当前 Codex 仍需注入代理，保留现有设置' };
+          if (store.getSettings().codexGlobalProxyEnv === false) return { changed: false, detail: '已按新版默认值配置' };
+          await service.updateSettings({ codexGlobalProxyEnv: false });
+          return { changed: true, detail: '已关闭「为所有 Codex 启动方式写入用户级代理环境变量」' };
+        },
+        recheck: async () => {
+          networkMonitor?.reset();
+          codexNetworkGuard?.reset();
+          const probe = await runProbe();
+          return probe.title;
+        }
+      });
+      await refreshCapabilities().catch(() => undefined);
+      return result;
+    },
     cleanup: async (): Promise<NetworkCleanupResult> => {
       const outcome = await runNetworkCleanup({
         platform: process.platform,
@@ -600,6 +690,7 @@ async function bootstrap(): Promise<void> {
     cloud: cloudService,
     network: networkMonitor,
     networkHealth,
+    codexCapabilities: () => codexCapabilities,
     dataDir,
     getWindow: () => mainWindow,
     backupPassphrases,

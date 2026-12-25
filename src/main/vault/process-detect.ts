@@ -6,18 +6,25 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+export type ProcessRole = 'main' | 'helper';
+
 export interface DetectedProcess {
   name: string;
   pid: number;
   path?: string;
   parentPid?: number;
   root?: boolean;
+  role?: ProcessRole;
 }
 
 export interface ProcessDetection {
   running: boolean;
   names: string[];
   processes?: DetectedProcess[];
+  /** True when a desktop main process (ChatGPT.exe / Codex.exe) is running, not just helpers. */
+  mainRunning?: boolean;
+  /** Helper processes of the new Codex builds (code-mode host, computer-use). */
+  helpers?: string[];
 }
 
 export interface ProcessCloseResult {
@@ -33,6 +40,9 @@ export interface ProcessLaunchResult {
   method?: 'exe' | 'shortcut' | 'appid' | 'open';
   /** True when the spawned process received the injected environment (only direct .exe launches can). */
   envApplied?: boolean;
+  /** False when a packaged executable was spawned directly, which leaves the process without MSIX identity. */
+  packageIdentity?: boolean;
+  warning?: string;
 }
 
 export interface LaunchCodexOptions {
@@ -40,9 +50,37 @@ export interface LaunchCodexOptions {
   env?: NodeJS.ProcessEnv;
   /** Environment for the spawned Codex process (e.g. proxy variables). Direct .exe launches inherit it. */
   childEnv?: NodeJS.ProcessEnv;
+  /**
+   * Activate MSIX installs through the shell (shortcut / AppsFolder) so the app keeps its package identity.
+   * Defaults to true when no environment has to be injected.
+   */
+  preferPackagedActivation?: boolean;
 }
 
-const CODEX_NAME = /^(codex|chatgpt)(\.exe)?$/i;
+/**
+ * True for executables inside a Store / MSIX package directory.
+ * Spawning them directly starts the app without package identity, so packaged components (Skydive and
+ * friends) fail with "该进程没有程序包标识符"; shell activation keeps the identity.
+ */
+export function isPackagedAppExe(filePath: string): boolean {
+  return /[\\/]WindowsApps[\\/]OpenAI\.Codex[^\\/]*[\\/]app[\\/]/i.test(filePath ?? '');
+}
+
+const MAIN_NAME = /^(codex|chatgpt)(\.exe)?$/i;
+const HELPER_NAME = /^(codex-code-mode-host|codex-computer-use-swift)(\.exe)?$/i;
+const EXCLUDED_NAME = /^codex-windows-sandbox-service(\.exe)?$/i;
+
+/**
+ * Classifies a process name. The system sandbox service is ignored; the helpers the new Codex builds spawn
+ * are tracked so an account switch never leaves a process behind holding the old auth.json.
+ */
+export function classifyProcessName(name: string): ProcessRole | null {
+  const value = (name ?? '').trim();
+  if (!value || EXCLUDED_NAME.test(value)) return null;
+  if (MAIN_NAME.test(value)) return 'main';
+  if (HELPER_NAME.test(value)) return 'helper';
+  return null;
+}
 const WINDOWS_CODEX_APP_IDS = ['OpenAI.Codex_2p2nqsd0c76g0!App', 'OpenAI.Codex!App'];
 
 function wait(ms: number): Promise<void> {
@@ -71,13 +109,19 @@ export async function detectCodexProcesses(platform: NodeJS.Platform = process.p
         const fields = line.trim().match(/"([^"]*)"/g);
         if (!fields || fields.length < 2) continue;
         const name = fields[0].replace(/"/g, '');
-        // Exclude helper processes such as "codex-windows-sandbox-service.exe".
-        if (!CODEX_NAME.test(name)) continue;
+        const role = classifyProcessName(name);
+        if (!role) continue;
         names.add(name);
         const pid = Number(fields[1].replace(/"/g, ''));
-        if (Number.isFinite(pid) && pid > 0) processes.push({ name, pid });
+        if (Number.isFinite(pid) && pid > 0) processes.push({ name, pid, role });
       }
-      return { running: names.size > 0, names: Array.from(names), processes };
+      return {
+        running: names.size > 0,
+        names: Array.from(names),
+        processes,
+        mainRunning: processes.some((process) => process.role === 'main'),
+        helpers: Array.from(new Set(processes.filter((process) => process.role === 'helper').map((process) => process.name)))
+      };
     }
     const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,comm='], { timeout: 2500, maxBuffer: 1024 * 1024 });
     const names = new Set<string>();
@@ -88,13 +132,20 @@ export async function detectCodexProcesses(platform: NodeJS.Platform = process.p
       const pid = Number(match[1]);
       const comm = match[2];
       const base = comm.split('/').pop() ?? '';
-      if (!CODEX_NAME.test(base)) continue;
+      const role = classifyProcessName(base);
+      if (!role) continue;
       names.add(base);
-      const process: DetectedProcess = { name: base, pid };
+      const process: DetectedProcess = { name: base, pid, role };
       if (comm.startsWith('/')) process.path = comm;
       processes.push(process);
     }
-    return { running: processes.length > 0, names: Array.from(names), processes };
+    return {
+      running: processes.length > 0,
+      names: Array.from(names),
+      processes,
+      mainRunning: processes.some((process) => process.role === 'main'),
+      helpers: Array.from(new Set(processes.filter((process) => process.role === 'helper').map((process) => process.name)))
+    };
   } catch {
     return { running: false, names: [], processes: [] };
   }
@@ -113,7 +164,7 @@ async function resolveWindowsProcessTree(
   processes: DetectedProcess[]
 ): Promise<Map<number, WindowsProcessInfo>> {
   const map = new Map<number, WindowsProcessInfo>();
-  const safeNames = names.map((name) => name.replace(/'/g, '')).filter((name) => CODEX_NAME.test(name));
+  const safeNames = names.map((name) => name.replace(/'/g, '')).filter((name) => classifyProcessName(name) !== null);
   let script: string;
   if (safeNames.length) {
     const filter = safeNames.map((name) => "Name='" + name + "'").join(' OR ');
@@ -324,14 +375,34 @@ function spawnDetached(
   });
 }
 
+/** Waits for the desktop main process; a leftover helper must not be mistaken for a successful relaunch. */
 async function waitForRunning(platform: NodeJS.Platform, timeoutMs: number): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     await wait(350);
     const detection = await detectCodexProcesses(platform);
-    if (detection.running) return true;
+    if (detection.mainRunning ?? detection.running) return true;
   }
   return false;
+}
+
+/** True when the pid still belongs to a live process (used for native apps reported in the desktop logs). */
+export async function isPidAlive(pid: number, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  if (!Number.isFinite(pid) || pid <= 0) return false;
+  try {
+    if (platform === 'win32') {
+      const { stdout } = await execFileAsync('tasklist', ['/FI', 'PID eq ' + pid, '/FO', 'CSV', '/NH'], {
+        timeout: 2500,
+        maxBuffer: 512 * 1024,
+        windowsHide: true
+      });
+      return stdout.trim().length > 0 && !/No tasks/i.test(stdout);
+    }
+    const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'pid='], { timeout: 2500 });
+    return stdout.trim().length > 0;
+  } catch {
+    return false;
+  }
 }
 
 function mainExeFromPreferred(preferredPath: string | undefined): string | undefined {
@@ -423,6 +494,33 @@ export async function launchCodexApp(
   if (platform === 'win32') {
     const candidates = windowsLaunchCandidates(preferredPath, env);
     let lastError: string | undefined;
+    // Packaged installs must be activated through the shell: a direct spawn loses the MSIX identity that
+    // Skydive and the other packaged components need. Only skip this when environment injection is required.
+    const preferPackaged =
+      (options.preferPackagedActivation ?? !childEnv) && candidates.some((candidate) => isPackagedAppExe(candidate));
+    if (preferPackaged) {
+      const shortcut = candidates.find((candidate) => candidate.toLowerCase().endsWith('.lnk') && existsSync(candidate));
+      if (shortcut) {
+        const spawned = await spawnDetached('cmd.exe', ['/d', '/c', 'start', '""', '"' + shortcut + '"'], {
+          windowsVerbatimArguments: true
+        });
+        if (spawned.ok && (await waitForRunning('win32', 6500))) {
+          return { launched: true, path: shortcut, method: 'shortcut', packageIdentity: true };
+        }
+        if (!spawned.ok) lastError = spawned.error;
+      }
+      const earlyAppIds = [await resolveWindowsCodexAppId(), ...WINDOWS_CODEX_APP_IDS].filter((id): id is string => !!id);
+      const triedEarly = new Set<string>();
+      for (const appId of earlyAppIds) {
+        if (triedEarly.has(appId)) continue;
+        triedEarly.add(appId);
+        const spawned = await spawnDetached('explorer.exe', ['shell:AppsFolder\\' + appId]);
+        if (await waitForRunning('win32', 7000)) {
+          return { launched: true, path: 'shell:AppsFolder\\' + appId, method: 'appid', packageIdentity: true };
+        }
+        if (!spawned.ok) lastError = spawned.error;
+      }
+    }
     for (const candidate of candidates) {
       const lower = candidate.toLowerCase();
       if (lower.endsWith('.exe') && existsSync(candidate)) {
@@ -432,7 +530,17 @@ export async function launchCodexApp(
           continue;
         }
         if (await waitForRunning('win32', 6500)) {
-          return { launched: true, path: candidate, method: 'exe', ...(childEnv ? { envApplied: true } : {}) };
+          const packaged = isPackagedAppExe(candidate);
+          return {
+            launched: true,
+            path: candidate,
+            method: 'exe',
+            ...(childEnv ? { envApplied: true } : {}),
+            packageIdentity: !packaged,
+            ...(packaged
+              ? { warning: 'Codex 以直接启动打包程序的方式打开，缺少 MSIX 包身份，Skydive 等打包组件将无法使用。' }
+              : {})
+          };
         }
         lastError = 'Codex 启动超时';
         break;

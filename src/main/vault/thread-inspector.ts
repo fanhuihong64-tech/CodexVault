@@ -30,6 +30,8 @@ async function readFromSqlite(codexHome: string): Promise<Omit<TaskCheckpoint, '
     try {
       let rows: unknown[] = [];
       const queries = [
+        // Newer Codex builds add name / preview / *_at_ms columns and rank threads by recency.
+        'SELECT id, title, cwd, updated_at, rollout_path, name, preview, updated_at_ms, recency_at_ms FROM threads WHERE archived = 0 ORDER BY COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000) DESC LIMIT 3',
         'SELECT id, title, cwd, updated_at, rollout_path FROM threads WHERE archived = 0 ORDER BY updated_at DESC LIMIT 3',
         'SELECT id, title, cwd, updated_at, rollout_path FROM threads ORDER BY updated_at DESC LIMIT 3'
       ];
@@ -43,8 +45,11 @@ async function readFromSqlite(codexHome: string): Promise<Omit<TaskCheckpoint, '
       }
       const row = rows.find(isRecord);
       if (!row) return undefined;
-      const title = typeof row.title === 'string' && row.title.trim() ? row.title.trim() : '未命名任务';
-      const updatedAt = parseTimeToIso(row.updated_at);
+      const text = (value: unknown): string | undefined =>
+        typeof value === 'string' && value.trim() ? value.trim() : undefined;
+      const previewLine = text(row.preview)?.split(/\r?\n/)[0]?.trim();
+      const title = text(row.name) ?? text(row.title) ?? (previewLine || undefined) ?? '未命名任务';
+      const updatedAt = parseTimeToIso(row.recency_at_ms ?? row.updated_at_ms ?? row.updated_at);
       return {
         threadId: typeof row.id === 'string' ? row.id : String(row.id ?? ''),
         title,

@@ -421,6 +421,13 @@ export interface NetworkHealthSnapshot {
   proxyControlEnabled: boolean;
   autoRestartProxy: boolean;
   codexGlobalProxyEnv: boolean;
+  /** Detected Codex build and the resulting proxy-injection policy. */
+  codex?: {
+    capabilities: CodexCapabilities;
+    injection: 'native' | 'legacy' | 'off';
+    injectionDetail?: string;
+  };
+  realtime?: CodexRealtimeSummary;
 }
 
 export type NetworkCleanupStepKey = 'dns' | 'app-state' | 'proxy' | 'recheck';
@@ -693,6 +700,55 @@ export interface CodexErrorEntry {
   detail?: string;
 }
 
+export interface CodexCapabilities {
+  /** True when a Codex core binary or package could be inspected. */
+  detected: boolean;
+  version?: string;
+  corePath?: string;
+  /** The core reads the OS system proxy itself (WinHTTP / scutil) and supports network.proxy_url. */
+  nativeSystemProxy: boolean;
+  /** Model turns stream over a WebSocket (responses_websocket). */
+  websocketTransport: boolean;
+  /** Realtime voice runs over WebRTC plus a sideband WebSocket. */
+  realtimeVoice: boolean;
+  /** auth.json carries auth_mode and other fields that must survive an account switch. */
+  authModeField: boolean;
+  source: 'binary' | 'package' | 'unknown';
+  checkedAt: string;
+  detail?: string;
+}
+
+export interface CodexLogSource {
+  key: 'store' | 'legacy' | 'sqlite';
+  label: string;
+  path: string;
+  available: boolean;
+  detail?: string;
+}
+
+export interface CodexRealtimeSummary {
+  available: boolean;
+  voiceFailures: number;
+  streamFailures: number;
+  lastAt?: string;
+  lastMessage?: string;
+  advice?: string;
+}
+
+export interface LegacyCleanupStep {
+  key: string;
+  label: string;
+  ok: boolean;
+  skipped?: boolean;
+  detail?: string;
+}
+
+export interface LegacyCleanupResult {
+  ok: boolean;
+  message: string;
+  steps: LegacyCleanupStep[];
+}
+
 export interface CodexReconnectSummary {
   /** Number of reconnect cycles detected in the scanned Codex logs. */
   count: number;
@@ -712,6 +768,10 @@ export interface DiagnosticsSummary {
   logFile: string;
   codexClearedAt?: string;
   codexReconnects?: CodexReconnectSummary;
+  /** Every log location CodexVault knows about, with availability. */
+  codexSources?: CodexLogSource[];
+  /** Voice / realtime channel health derived from the new Codex log stores. */
+  codexRealtime?: CodexRealtimeSummary;
 }
 
 export interface CloudBackupMergeInfo {
@@ -797,6 +857,8 @@ export interface CodexVaultApi {
   onCloudProgress(callback: (event: CloudProgressEvent) => void): () => void;
   onNetworkStatus(callback: (status: NetworkStatus) => void): () => void;
   onCodexNetworkEvent(callback: (event: CodexNetworkGuardEvent) => void): () => void;
+  codexCapabilities(): Promise<CodexCapabilities>;
+  legacyCleanup(): Promise<ApiResult<LegacyCleanupResult>>;
   networkProbe(): Promise<NetworkHealthSnapshot>;
   networkCleanup(): Promise<ApiResult<NetworkCleanupResult>>;
   networkRestartProxy(): Promise<ApiResult<NetworkRestartProxyResult>>;

@@ -8,6 +8,22 @@
 
 源码仓库：[github.com/fanhuihong64-tech/CodexVault](https://github.com/fanhuihong64-tech/CodexVault) · [MIT License](LICENSE)
 
+## 新版 Codex 适配（v1.6.0）
+
+新版 Codex（Store 包 `OpenAI.Codex 26.1218.6710.0` + `CodexPrimaryRuntime 26.1221.1159.0`）在架构上有多处变化，本版按能力探测结果分流：
+
+- **能力探测**：启动时读取 Codex 核心程序（`codex.exe`）中的能力标记并缓存到 `logs/codex-capabilities.json`，识别「原生读取系统代理」「模型流式走 WebSocket」「实时语音走 WebRTC」「auth.json 含 `auth_mode`」四项能力；设置 → 新版 Codex 适配可查看并重新检测。
+- **代理注入按版本分流**：新版 Codex 自行读取 Windows 系统代理（`ProxyEnable` / `ProxyServer` / `ProxyOverride`，WinHTTP）并支持 `network.proxy_url` / `socks_url`，因此**默认不再注入** `HTTPS_PROXY` / `HTTP_PROXY` / `NODE_USE_ENV_PROXY`，也不再写入用户级环境变量；启动时自动清理历史写入。旧版 Codex 仍按原逻辑注入，并保留系统代理的绕过网段（`*.local`、`10.*`、`172.16-31.*`、`192.168.*`），避免打断 Skydive、node_repl、computer-use 与本地执行器的局域网链路。
+- **日志多源**：桌面日志同时扫描 Store 包容器 `%LOCALAPPDATA%\Packages\OpenAI.Codex_*\LocalCache\Local\Codex\Logs` 与旧路径 `%LOCALAPPDATA%\Codex\Logs`，并新增读取核心日志数据库 `~/.codex/logs_2.sqlite`（只读、按 `id` 窗口限流）；报错与重连识别覆盖 `responses_websocket.connect` 失败、`stream connection failed`、`tls handshake eof`、`reconnect_attempt` 等新信号，诊断弹窗展示每个来源的可用性。
+- **语音与实时通道健康项**：统计语音启动失败与流式通道失败次数，给出建议（WebRTC 媒体走 UDP，HTTP 代理无法承载，需 TUN/全局代理）；网络健康卡片与诊断弹窗同步显示。
+- **不打断活跃会话**：检测到 Skydive 等原生应用仍在运行或实时语音会话进行中时，网络守护**暂停自动重启** Codex 与代理核心，只提示不动作。
+- **进程识别重做**：识别 `codex-code-mode-host.exe`、`codex-computer-use-swift.exe` 等新子进程（系统沙箱服务仍排除），关闭时按进程树清理；重启判定要求桌面主进程真正出现，避免把残留子进程误判为已启动。
+- **凭证写入保留未知字段**：切换账号时以现有 `auth.json` 为基底合并，只改写 `OPENAI_API_KEY` / `tokens` / `last_refresh`，`auth_mode` 等新版字段不再丢失。
+- **任务断点兼容新字段**：`state_5.sqlite` 的 `threads` 表存在 `name` / `preview` / `updated_at_ms` / `recency_at_ms` 时优先使用，否则回退旧字段。
+- **彻底清理老版本残留**：设置 → 新版 Codex 适配 → 「彻底清理老版本残留」，一键还原用户级代理环境变量、删除 `user-proxy-env.json` / `network-proxy.json` / `network-history.jsonl` / `codex-cleared.json` / `diagnostics.jsonl` 等旧状态与基线，并按能力迁移设置默认值；**不触碰**账户数据（`vault.json`、`spaces/`、`cloud/`）与任何 Codex 文件。
+- **打包版启动保留包身份（v1.6.1）**：Store / MSIX 版 Codex 改用开始菜单快捷方式或 `shell:AppsFolder\<AppID>` 激活，不再直接 spawn `WindowsApps\...\app\ChatGPT.exe`。直接启动会让进程失去 MSIX 包身份，Skydive 等打包组件会报「该进程没有程序包标识符」；仅在需要注入代理环境变量的旧版上才回退到直接启动，并在结果中给出警告。
+- **深色主题深度定制**：暗色令牌扩展到三层表面（`--surface` / `--surface-2` / `--surface-3`）与 `--overlay`，新增滚动条、选区、焦点环、表单控件、代码块、表格等暗色基础层，并把 `rgba()` 形式的浅色遮罩与深色文字/描边纳入自动覆写（由 `npm run theme:gen` 生成，勿手改生成文件）。
+
 ## 核心能力
 
 - **多账户隔离**：每个账户有独立空间编号（如 `SP-38A1`）与目录 `spaces/<spaceId>/`，凭证密文（`credential.enc`）、元数据（`space.json`）、额度缓存、别名备注互不混用。
