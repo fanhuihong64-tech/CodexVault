@@ -16,6 +16,10 @@ afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
+function envFor(root: string): NodeJS.ProcessEnv {
+  return { LOCALAPPDATA: root, CODEX_HOME: join(root, '.codex'), PATH: '' };
+}
+
 describe('diagnostics & Codex error monitoring', () => {
   it('redacts secrets before writing diagnostic entries', () => {
     const text = redactDiagnosticText('Authorization: Bearer abcdefghijklmnop sk-abcdefghijklmnop eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.c2lnbmF0dXJlLWFkZGE');
@@ -55,22 +59,33 @@ describe('diagnostics & Codex error monitoring', () => {
       'utf8'
     );
     await writeFile(logFile + '.extra', 'ignored', 'utf8');
-    const scanned = await scanCodexLogs({ LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
+    const scanned = await scanCodexLogs(envFor(root));
     expect(scanned.available).toBe(true);
     expect(scanned.errorCount).toBe(2);
+    expect(scanned.noiseCount).toBe(0);
     expect(scanned.errors[0]).toMatchObject({ level: 'fatal', message: '[Runtime] worker crashed' });
     expect(scanned.errors[1].message).not.toContain('sk-abcdefghijklmnop');
 
-    const missing = await scanCodexLogs({ LOCALAPPDATA: join(root, 'nope'), CODEX_HOME: join(root, 'codex-home') });
-    expect(missing).toEqual({ available: false, errorCount: 0, errors: [], reconnects: { count: 0, active: false } });
+    const missing = await scanCodexLogs({ LOCALAPPDATA: join(root, 'nope'), CODEX_HOME: join(root, 'nope-codex'), PATH: '' });
+    expect(missing).toEqual({
+      available: false,
+      errorCount: 0,
+      noiseCount: 0,
+      errors: [],
+      reconnects: { count: 0, active: false }
+    });
 
-    const summary = await getDiagnosticsSummary(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
+    const summary = await getDiagnosticsSummary(root, envFor(root));
     expect(summary.codexLogAvailable).toBe(true);
     expect(summary.codexErrorCount).toBe(2);
+    expect(summary.codexNoiseCount).toBe(0);
     expect(summary.codexErrors).toHaveLength(2);
     expect(summary.logFile).toContain('diagnostics.jsonl');
     expect(summary.codexErrors[0].detail).toContain('worker crashed');
     expect(summary.codexReconnects).toEqual({ count: 0, active: false });
+    expect(summary.codexEnvironment?.logSources).toEqual({ sqlite: false, text: true });
+    expect(summary.codexEnvironment?.cli).toEqual({ available: false });
+    expect(summary.codexEnvironment?.desktop).toBeUndefined();
   });
 
   it('summarizes durable Codex reconnect loops and clears them with the diagnostics baseline', async () => {
@@ -91,7 +106,7 @@ describe('diagnostics & Codex error monitoring', () => {
       ].join('\n') + '\n',
       'utf8'
     );
-    const env = { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') };
+    const env = envFor(root);
     const summary = await getDiagnosticsSummary(root, env);
     expect(summary.codexErrorCount).toBe(2);
     expect(summary.codexReconnects?.count).toBe(2);
@@ -138,12 +153,13 @@ describe('diagnostics & Codex error monitoring', () => {
       ].join('\n') + '\n',
       'utf8'
     );
+    const env = envFor(root);
     await appendDiagnostic(root, { scope: 'main', message: '旧的异常' }, new Date('2026-12-18T01:00:01.000Z'));
-    const before = await getDiagnosticsSummary(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
+    const before = await getDiagnosticsSummary(root, env);
     expect(before.codexErrorCount).toBe(2);
     expect(before.appErrors).toHaveLength(1);
 
-    const cleared = await clearDiagnostics(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') }, new Date('2026-12-18T01:00:03.500Z'));
+    const cleared = await clearDiagnostics(root, env, new Date('2026-12-18T01:00:03.500Z'));
     expect(cleared.codexErrorCount).toBe(0);
     expect(cleared.codexErrors).toEqual([]);
     expect(cleared.appErrors).toEqual([]);
@@ -151,12 +167,71 @@ describe('diagnostics & Codex error monitoring', () => {
     expect(await readAppErrors(root)).toEqual([]);
 
     await writeFile(logFile, '2026-12-18T01:00:05.000Z error [AppServer] fresh failure\n', { encoding: 'utf8', flag: 'a' });
-    const after = await getDiagnosticsSummary(root, { LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') });
+    const after = await getDiagnosticsSummary(root, env);
     expect(after.codexErrorCount).toBe(1);
     expect(after.codexErrors[0]).toMatchObject({ level: 'error', message: '[AppServer] fresh failure' });
     // Explicit limit still works for callers that want a compact list.
-    const limited = await scanCodexLogs({ LOCALAPPDATA: root, CODEX_HOME: join(root, 'codex-home') }, 1);
+    const limited = await scanCodexLogs(env, 1);
     expect(limited.errors).toHaveLength(1);
+  });
+
+  it('merges sqlite logs with text logs and keeps noise groups out of the alarm count', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codexvault-diag-sqlite-'));
+    dirs.push(root);
+    const home = join(root, '.codex');
+    await mkdir(home, { recursive: true });
+    const logDir = join(root, 'Codex', 'Logs');
+    await mkdir(logDir, { recursive: true });
+    await writeFile(
+      join(logDir, 'codex.log'),
+      [
+        '2026-12-24T10:00:01.000Z error [electron-message-handler] [desktop-notifications][global-error] error="ResizeObserver loop completed with undelivered notifications."',
+        '2026-12-24T10:00:02.000Z error [wsl] error retrieving eligible distro code=other elapsedMs=3197'
+      ].join('\n') + '\n',
+      'utf8'
+    );
+    const sqlite = await import('node:sqlite');
+    const db = new sqlite.DatabaseSync(join(home, 'logs_2.sqlite'));
+    db.exec(
+      'CREATE TABLE logs (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, ts_nanos INTEGER NOT NULL, level TEXT NOT NULL, target TEXT NOT NULL, feedback_log_body TEXT, module_path TEXT, file TEXT, line INTEGER, thread_id TEXT, process_uuid TEXT, estimated_bytes INTEGER NOT NULL DEFAULT 0)'
+    );
+    const insert = db.prepare(
+      'INSERT INTO logs (ts, ts_nanos, level, target, feedback_log_body, module_path, file, line, thread_id, process_uuid) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    insert.run(
+      Math.floor(Date.parse('2026-12-24T09:00:00.000Z') / 1000),
+      0,
+      'ERROR',
+      'codex_models_manager::manager',
+      'failed to refresh available models: request timed out',
+      null,
+      null,
+      null,
+      null,
+      'pid:1'
+    );
+    insert.run(
+      Math.floor(Date.parse('2026-12-24T09:10:00.000Z') / 1000),
+      0,
+      'WARN',
+      'codex_skills::interface',
+      'skills/list benign warning',
+      null,
+      null,
+      null,
+      null,
+      'pid:1'
+    );
+    db.close();
+
+    const summary = await getDiagnosticsSummary(root, envFor(root));
+    expect(summary.codexLogAvailable).toBe(true);
+    expect(summary.codexErrorCount).toBe(2);
+    expect(summary.codexNoiseCount).toBe(2);
+    expect(summary.codexErrors.map((entry) => entry.noise)).toEqual([false, false, true, true]);
+    expect(summary.codexErrors[0]).toMatchObject({ ruleId: 'text/wsl-distro', category: 'environment' });
+    expect(summary.codexErrors[1]).toMatchObject({ ruleId: 'sqlite/models-refresh-timeout', occurrences: 1 });
+    expect(summary.codexEnvironment?.logSources).toEqual({ sqlite: true, text: true });
   });
 
   it('reads core log rows from logs_2.sqlite and reports realtime health', async () => {
@@ -174,7 +249,7 @@ describe('diagnostics & Codex error monitoring', () => {
     insert.run(3, nowSec - 10, 'INFO', 'codex_api::endpoint::responses_websocket', 'connecting to wss://chatgpt.com/backend-api/codex/responses', 'responses_websocket.rs', 884);
     db.close();
 
-    const env = { LOCALAPPDATA: root, CODEX_HOME: codexHome };
+    const env = { LOCALAPPDATA: root, CODEX_HOME: codexHome, PATH: '' };
     const summary = await getDiagnosticsSummary(root, env);
     expect(summary.codexLogAvailable).toBe(true);
     expect(summary.codexErrorCount).toBe(2);
@@ -183,6 +258,7 @@ describe('diagnostics & Codex error monitoring', () => {
     expect(summary.codexRealtime?.voiceFailures).toBe(1);
     expect(summary.codexRealtime?.streamFailures).toBe(1);
     expect(summary.codexSources?.some((source) => source.key === 'sqlite' && source.available)).toBe(true);
+    expect(summary.codexErrors.map((entry) => entry.ruleId)).toEqual(['sqlite/realtime-voice', 'sqlite/responses-websocket-connect']);
 
     const cleared = await clearDiagnostics(root, env, new Date());
     expect(cleared.codexErrorCount).toBe(0);

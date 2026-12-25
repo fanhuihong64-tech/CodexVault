@@ -255,6 +255,28 @@ export class LoginController {
     return this.run(sessionId, prep);
   }
 
+  /**
+   * Background silent re-login used when a stored account's refresh token is no longer valid.
+   * The login window stays hidden; if a human step (CAPTCHA / prompt / error) would be required,
+   * the attempt is cancelled quietly and false is returned instead of showing a window.
+   */
+  async reloginSilently(accountId: string): Promise<boolean> {
+    if (this.active) return false;
+    let prep: PreparedLogin;
+    try {
+      prep = this.prepare({ kind: 'relogin', accountId });
+    } catch {
+      return false;
+    }
+    if (!prep.existingAccountId) return false;
+    try {
+      await this.run(randomUUID(), prep, { silent: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private prepare(input: LoginStartInput): PreparedLogin {
     if (!input || typeof input !== 'object') throw new VaultValidationError('登录请求无效。');
     if (input.kind === 'add') {
@@ -367,8 +389,9 @@ export class LoginController {
     return new VaultValidationError(message ? '登录失败：' + message.slice(0, 140) : '登录失败，请重试。');
   }
 
-  private run(sessionId: string, prep: PreparedLogin): Promise<LoginResult> {
+  private run(sessionId: string, prep: PreparedLogin, runOptions: { silent?: boolean } = {}): Promise<LoginResult> {
     return new Promise<LoginResult>((resolve, reject) => {
+      const silent = runOptions.silent === true;
       let settled = false;
       let win: BrowserWindow | null = null;
       let server: http.Server | null = null;
@@ -387,7 +410,7 @@ export class LoginController {
         const event: LoginProgressEvent = { sessionId, phase: nextPhase };
         if (nextMessage) event.message = nextMessage;
         if (nextStep) event.step = nextStep;
-        this.onProgress?.(event);
+        if (!silent) this.onProgress?.(event);
       };
 
       const stopTimers = (): void => {
@@ -596,7 +619,7 @@ export class LoginController {
 
         overallTimer = setTimeout(() => {
           cancelWith(new VaultValidationError('登录超时，请重试。'));
-        }, this.sessionTimeoutMs);
+        }, silent ? Math.min(this.sessionTimeoutMs, 120_000) : this.sessionTimeoutMs);
 
         const submitted = new Set<string>();
         const blocked = new Set<string>();
@@ -610,6 +633,10 @@ export class LoginController {
 
         // The login window stays hidden during automatic sign-in; reveal it only when a human is needed.
         const revealWindow = (): void => {
+          if (silent) {
+            cancelWith(new VaultValidationError('自动登录需要人工验证，已跳过。'));
+            return;
+          }
           if (windowRevealed || settled || !win || win.isDestroyed()) return;
           windowRevealed = true;
           try {

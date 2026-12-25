@@ -692,12 +692,40 @@ export interface DiagnosticEntry {
   detail?: string;
 }
 
+export type CodexFlavor = 'desktop-msix' | 'desktop-standalone' | 'desktop-macos' | 'cli';
+
+export type CodexErrorCategory =
+  | 'network'
+  | 'mcp'
+  | 'thread'
+  | 'tool'
+  | 'storage'
+  | 'environment'
+  | 'telemetry'
+  | 'ui'
+  | 'runtime'
+  | 'unknown';
+
 export interface CodexErrorEntry {
   at: string;
   level: string;
   message: string;
   file?: string;
   detail?: string;
+  /** Stable id of the aggregated error group. */
+  id?: string;
+  source?: 'sqlite' | 'text';
+  target?: string;
+  category?: CodexErrorCategory;
+  ruleId?: string;
+  title?: string;
+  cause?: string;
+  suggestion?: string;
+  occurrences?: number;
+  firstAt?: string;
+  lastAt?: string;
+  noise?: boolean;
+  samples?: string[];
 }
 
 export interface CodexCapabilities {
@@ -759,6 +787,24 @@ export interface CodexReconnectSummary {
   active: boolean;
 }
 
+export interface CodexLogSourcesInfo {
+  sqlite: boolean;
+  text: boolean;
+}
+
+export interface CodexEnvironmentInfo {
+  codexHome: string;
+  desktop?: {
+    flavor: CodexFlavor;
+    version?: string;
+  };
+  cli?: {
+    available: boolean;
+    version?: string;
+  };
+  logSources: CodexLogSourcesInfo;
+}
+
 export interface DiagnosticsSummary {
   checkedAt: string;
   codexLogAvailable: boolean;
@@ -768,6 +814,10 @@ export interface DiagnosticsSummary {
   logFile: string;
   codexClearedAt?: string;
   codexReconnects?: CodexReconnectSummary;
+  /** Noise occurrences filtered out of codexErrorCount but still returned as noise groups. */
+  codexNoiseCount?: number;
+  /** Detected Codex installations (desktop flavour/version and CLI) plus log source availability. */
+  codexEnvironment?: CodexEnvironmentInfo;
   /** Every log location CodexVault knows about, with availability. */
   codexSources?: CodexLogSource[];
   /** Voice / realtime channel health derived from the new Codex log stores. */

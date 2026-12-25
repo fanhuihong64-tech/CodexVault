@@ -14,6 +14,12 @@ interface SqliteDatabase {
   close(): void;
 }
 
+function normalizeCodexCwd(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const stripped = value.replace(/^\\\\\?\\/, '').trim();
+  return stripped || undefined;
+}
+
 async function readFromSqlite(codexHome: string): Promise<Omit<TaskCheckpoint, 'sessionFiles' | 'archivedFiles'> | undefined> {
   const dbPath = join(codexHome, 'state_5.sqlite');
   try {
@@ -53,7 +59,7 @@ async function readFromSqlite(codexHome: string): Promise<Omit<TaskCheckpoint, '
       return {
         threadId: typeof row.id === 'string' ? row.id : String(row.id ?? ''),
         title,
-        cwd: typeof row.cwd === 'string' && row.cwd ? row.cwd : undefined,
+        cwd: normalizeCodexCwd(row.cwd),
         updatedAt: updatedAt ?? (typeof row.updated_at === 'string' ? row.updated_at : undefined),
         rolloutPath: typeof row.rollout_path === 'string' ? row.rollout_path : undefined,
         source: 'sqlite'

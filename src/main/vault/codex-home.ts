@@ -1,32 +1,16 @@
 import { promises as fs } from 'node:fs';
-import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import type { HistorySummary } from '../../shared/types';
 import type { SecretPayload } from './credential';
+import { CODEX_TRACKED_FILES as TRACKED_FILES } from '../codex/environment';
 
-const MAX_COUNT = 5000;
-const TRACKED_FILES = [
-  'state_5.sqlite',
-  'thread_history_1.sqlite',
-  'session_index.jsonl',
-  '.codex-global-state.json',
-  '.codex-global-state.sqlite',
-  'config.toml'
-] as const;
+export { resolveSharedAuthPath, resolveSharedCodexHome } from '../codex/environment';
 
 export interface HistoryInspection extends HistorySummary {
   tracked: Record<string, string>;
 }
 
-/** The Codex home shared by the Codex desktop app and CLI on this machine. */
-export function resolveSharedCodexHome(env: NodeJS.ProcessEnv = process.env): string {
-  const fromEnv = env.CODEX_HOME?.trim();
-  return resolve(fromEnv || join(homedir(), '.codex'));
-}
-
-export function resolveSharedAuthPath(env: NodeJS.ProcessEnv = process.env): string {
-  return join(resolveSharedCodexHome(env), 'auth.json');
-}
+const MAX_COUNT = 5000;
 
 async function countFiles(dir: string): Promise<number> {
   const stack = [dir];

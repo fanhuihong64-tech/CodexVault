@@ -75,7 +75,7 @@ import {
   subscriptionFromClaims
 } from './quota';
 import type { LocalScanner } from './scanner';
-import { VaultStore, VaultValidationError, type StoredAccount } from './store';
+import { VaultStore, VaultValidationError, accountNeedsRelogin, type StoredAccount } from './store';
 
 export type RefreshTrigger = 'manual' | 'auto' | 'startup' | 'after-add';
 
@@ -95,6 +95,8 @@ export interface VaultServiceOptions {
   resolveCodexProxy?: () => Promise<CodexLaunchConfig>;
   /** False when the installed Codex reads the system proxy itself and must not receive injected variables. */
   proxyInjection?: () => boolean;
+  /** Silent credential login (saved email/password/2FA) for accounts whose refresh token is no longer valid. */
+  autoRelogin?: (accountId: string) => Promise<boolean>;
   onChange?: (snapshot: VaultSnapshot) => void;
   onRefreshComplete?: (snapshot: VaultSnapshot, trigger: RefreshTrigger) => void;
   onSwitchProgress?: (event: SwitchProgressEvent) => void;
@@ -129,6 +131,9 @@ const TOKEN_RENEW_AHEAD_MS = 24 * 60 * 60 * 1000;
 const TOKEN_RENEW_MIN_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const TOKEN_RENEW_URGENT_MS = 10 * 60 * 1000;
 const TOKEN_RENEW_STALE_MS = 7 * 24 * 60 * 60 * 1000;
+// Background auto re-login fallback (revoked refresh tokens): bounded retries per hour.
+const RELOGIN_FAILURE_WINDOW_MS = 60 * 60 * 1000;
+const RELOGIN_MAX_FAILURES_PER_WINDOW = 3;
 // Background subscription check cadence (renewal / cancellation / past-due detection).
 const SUBSCRIPTION_BACKGROUND_TTL_MS = 60 * 60 * 1000;
 
@@ -181,6 +186,8 @@ export class VaultService {
   private readonly codexLauncher?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
   private readonly resolveCodexProxy: () => Promise<CodexLaunchConfig>;
   private readonly proxyInjection?: () => boolean;
+  private readonly autoRelogin?: (accountId: string) => Promise<boolean>;
+  private readonly reloginFailures = new Map<string, number[]>();
   private readonly onChange?: (snapshot: VaultSnapshot) => void;
   private readonly onRefreshComplete?: (snapshot: VaultSnapshot, trigger: RefreshTrigger) => void;
   private readonly onSwitchProgress?: (event: SwitchProgressEvent) => void;
@@ -206,6 +213,7 @@ export class VaultService {
       options.resolveCodexProxy ??
       (() => resolveCodexLaunchConfig({ env: this.env, platform: this.platform as NodeJS.Platform }));
     this.proxyInjection = options.proxyInjection;
+    this.autoRelogin = options.autoRelogin;
     this.onChange = options.onChange;
     this.onRefreshComplete = options.onRefreshComplete;
     this.onSwitchProgress = options.onSwitchProgress;
@@ -1744,6 +1752,48 @@ export class VaultService {
     return false;
   }
 
+  /** True when the account cannot recover through refresh_tokens but has saved login credentials for a silent re-login. */
+  private autoReloginDue(account: StoredAccount, secret: SecretPayload, nowMs: number): boolean {
+    if (account.authMode !== 'oauth' || !secret.login) return false;
+    if (accountNeedsRelogin(account)) return true;
+    if (secret.refreshToken) return false;
+    const expiry = tokenExpiryMs(secret.accessToken);
+    if (!secret.accessToken || expiry === null) return true;
+    return expiry <= nowMs + TOKEN_RENEW_AHEAD_MS;
+  }
+
+  /** Runs the injected silent login with bounded retries so a revoked account cannot loop forever. */
+  private async tryAutoRelogin(accountId: string): Promise<boolean> {
+    if (!this.autoRelogin) return false;
+    const account = this.store.getAccount(accountId);
+    if (!account || account.authMode !== 'oauth') return false;
+    let secret: SecretPayload;
+    try {
+      secret = this.store.decryptSecret(account);
+    } catch {
+      return false;
+    }
+    if (!secret.login) return false;
+    const nowMs = this.now().getTime();
+    const recent = (this.reloginFailures.get(accountId) ?? []).filter((at) => nowMs - at < RELOGIN_FAILURE_WINDOW_MS);
+    if (recent.length >= RELOGIN_MAX_FAILURES_PER_WINDOW) {
+      this.reloginFailures.set(accountId, recent);
+      return false;
+    }
+    try {
+      const ok = await this.autoRelogin(accountId);
+      if (ok) {
+        this.reloginFailures.delete(accountId);
+        return true;
+      }
+    } catch {
+      // Silent re-login failures are retried on later background passes.
+    }
+    recent.push(nowMs);
+    this.reloginFailures.set(accountId, recent);
+    return false;
+  }
+
   private renewTokenForAccount(id: string): Promise<'renewed' | 'skipped' | 'failed'> {
     const running = this.tokenRenewals.get(id);
     if (running) return running;
@@ -1758,9 +1808,21 @@ export class VaultService {
         return 'failed';
       }
       const now = this.now();
-      if (!this.tokenRenewalDue(account, secret, now.getTime())) return 'skipped';
+      const nowMs = now.getTime();
+      const reloginDue = this.autoReloginDue(account, secret, nowMs);
+      if (!this.tokenRenewalDue(account, secret, nowMs)) {
+        // Accounts already marked reauth (or without a refresh token but with saved login credentials)
+        // are repaired directly through a silent re-login; refresh_tokens cannot help them.
+        if (reloginDue && (accountNeedsRelogin(account) || !secret.refreshToken)) {
+          return (await this.tryAutoRelogin(id)) ? 'renewed' : 'failed';
+        }
+        return 'skipped';
+      }
       const refreshToken = secret.refreshToken;
-      if (!refreshToken) return 'skipped';
+      if (!refreshToken) {
+        if (reloginDue) return (await this.tryAutoRelogin(id)) ? 'renewed' : 'failed';
+        return 'skipped';
+      }
       try {
         const result = await this.client.refreshTokens(refreshToken);
         const nextSecret: SecretPayload = { ...secret, accessToken: result.accessToken };
@@ -1795,10 +1857,13 @@ export class VaultService {
         return 'renewed';
       } catch (err) {
         const info = this.describeRefreshError(err);
-        // Auth revocation is durable and worth surfacing; transient network failures stay silent.
         if (info.status === 'reauth') {
+          // Refresh token revoked/expired: if the account saved login credentials, retry with a seamless
+          // hidden OAuth login to obtain a fresh access + refresh token pair before marking reauth.
+          if (await this.tryAutoRelogin(id)) return 'renewed';
           await this.store.updateAccount(id, { status: 'reauth', statusCode: 'auth', statusMessage: info.message });
         }
+        // Transient network failures stay silent and never trigger a credential login.
         return 'failed';
       }
     })().finally(() => {

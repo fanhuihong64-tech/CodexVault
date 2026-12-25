@@ -1,6 +1,6 @@
 {
   "name": "codex-vault",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "CodexVault — local-first credential vault and quota ledger for Codex / ChatGPT accounts.",
   "author": "Zaaaki",
   "license": "MIT",

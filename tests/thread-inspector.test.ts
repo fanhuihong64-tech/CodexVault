@@ -79,4 +79,23 @@ describe('thread-inspector', () => {
     const checkpoint = await readTaskCheckpoint({ codexHome: dir, sessionFiles: 0, archivedFiles: 0 });
     expect(checkpoint).toEqual({ title: '', source: 'none', sessionFiles: 0, archivedFiles: 0 });
   });
+
+  it('normalizes Windows extended-length cwd paths from new Codex databases', async () => {
+    const dir = await makeTempDir();
+    dirs.push(dir);
+    const sqlite = await import('node:sqlite');
+    const db = new sqlite.DatabaseSync(join(dir, 'state_5.sqlite'));
+    db.exec('CREATE TABLE threads (id TEXT, title TEXT, cwd TEXT, updated_at INTEGER, rollout_path TEXT, archived INTEGER)');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)').run(
+      'thread-ext',
+      '扩展路径',
+      '\\\\?\\E:\\GitHub\\CodexVault',
+      1767600000,
+      'sessions/ext.jsonl',
+      0
+    );
+    db.close();
+    const checkpoint = await readTaskCheckpoint({ codexHome: dir, sessionFiles: 1, archivedFiles: 0 });
+    expect(checkpoint.cwd).toBe('E:\\GitHub\\CodexVault');
+  });
 });

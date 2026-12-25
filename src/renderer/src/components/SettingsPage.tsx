@@ -436,7 +436,9 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
                   disabled={
                     clearingDiag ||
                     !diagnostics ||
-                    (diagnostics.codexErrorCount === 0 && diagnostics.appErrors.length === 0)
+                    (diagnostics.codexErrorCount === 0 &&
+                      diagnostics.appErrors.length === 0 &&
+                      (diagnostics.codexNoiseCount ?? 0) === 0)
                   }
                 >
                   <Trash2 size={13} />
@@ -466,15 +468,18 @@ export function SettingsPage({ snapshot, onApplySnapshot, onNotify }: SettingsPa
                 </span>
               </div>
             </div>
-            {diagnostics && diagnostics.codexErrors.length > 0 && (
+            {diagnostics && diagnostics.codexErrors.some((entry) => !entry.noise) && (
               <>
                 <ul className="diag-list">
-                  {diagnostics.codexErrors.slice(0, 3).map((entry, index) => (
-                    <li key={entry.at + index} className="diag-item">
-                      <span className="diag-item__level">{entry.level}</span>
-                      <span className="diag-item__text">{entry.message}</span>
-                    </li>
-                  ))}
+                  {diagnostics.codexErrors
+                    .filter((entry) => !entry.noise)
+                    .slice(0, 3)
+                    .map((entry, index) => (
+                      <li key={entry.id ?? entry.at + index} className="diag-item">
+                        <span className="diag-item__level">{entry.level}</span>
+                        <span className="diag-item__text">{entry.title ?? entry.message}</span>
+                      </li>
+                    ))}
                 </ul>
                 <button className="card-link diag-view-all" onClick={() => setDiagOpen(true)}>
                   查看全部 {diagnostics.codexErrorCount} 条报错

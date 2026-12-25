@@ -49,6 +49,7 @@ async function setup(
     onClose?: (processes: DetectedProcess[]) => Promise<ProcessCloseResult>;
     onLaunch?: (preferredPath?: string) => Promise<ProcessLaunchResult>;
     resolveCodexProxy?: () => Promise<CodexLaunchConfig>;
+    autoRelogin?: (accountId: string) => Promise<boolean>;
   } = {}
 ) {
   const root = await makeTempDir('codexvault-service-');
@@ -153,6 +154,7 @@ async function setup(
       return { launched: true, path: preferredPath ?? 'C:\\Apps\\Codex.exe' };
     },
     ...(options.resolveCodexProxy ? { resolveCodexProxy: options.resolveCodexProxy } : {}),
+    ...(options.autoRelogin ? { autoRelogin: options.autoRelogin } : {}),
     onChange: (snapshot) => snapshots.push(snapshot.accounts.map((account) => account.id).join(',')),
     onRefreshComplete: (_snapshot, trigger) => refreshEvents.push(trigger),
     onSwitchProgress: (event) => progressEvents.push(event.stage + ':' + event.status),
@@ -1091,6 +1093,177 @@ describe('VaultService orchestration', () => {
     const second = await h.service.renewExpiringTokens();
     expect(second).toMatchObject({ renewed: 0, skipped: 1 });
     expect(h.log.refreshCalls).toBe(refreshBefore + 1);
+  });
+
+  it('falls back to a silent re-login when the refresh token is revoked and login credentials are saved', async () => {
+    let h!: Awaited<ReturnType<typeof setup>>;
+    let reloginCalls = 0;
+    h = await setup(
+      { refresh: () => ({ status: 400, body: { error: 'invalid_grant', error_description: 'refresh token revoked' } }) },
+      {
+        autoRelogin: async (accountId) => {
+          reloginCalls += 1;
+          const account = h.store.getAccount(accountId)!;
+          const secret = h.store.decryptSecret(account);
+          await h.store.saveAccount({
+            ...account,
+            secretCipher: h.store.encryptSecret({
+              ...secret,
+              accessToken: 'fresh-access-after-relogin',
+              refreshToken: 'fresh-refresh-after-relogin'
+            }),
+            hasRefreshToken: true,
+            lastRefreshedAt: NOW_ISO,
+            status: 'ok'
+          });
+          return true;
+        }
+      }
+    );
+    const bundle = tokenBundle({ email: 'relogin@example.com', accountId: 'acct-relogin' });
+    const parsed = parseAuthJson(authJson(bundle));
+    if (!parsed.ok) throw new Error('fixture token is invalid');
+    const added = await h.service.completeLogin({
+      parsed: parsed.value,
+      login: { email: 'relogin@example.com', password: 'pw-relogin', totpSecret: 'JBSWY3DPEHPK3PXP' }
+    });
+    expect(added.refreshError).toBeUndefined();
+    const refreshBefore = h.log.refreshCalls;
+
+    const first = await h.service.renewExpiringTokens();
+    expect(first).toMatchObject({ checked: 1, renewed: 1, failed: 0 });
+    expect(h.log.refreshCalls).toBe(refreshBefore + 1);
+    expect(reloginCalls).toBe(1);
+    const stored = h.store.getAccount(added.accountId)!;
+    expect(stored.status).toBe('ok');
+    const secret = h.store.decryptSecret(stored);
+    expect(secret.accessToken).toBe('fresh-access-after-relogin');
+    expect(secret.refreshToken).toBe('fresh-refresh-after-relogin');
+    expect(secret.login).toMatchObject({ email: 'relogin@example.com', password: 'pw-relogin' });
+
+    const second = await h.service.renewExpiringTokens();
+    expect(second).toMatchObject({ renewed: 0, skipped: 1 });
+    expect(reloginCalls).toBe(1);
+  });
+
+  it('repairs a reauth-marked account with saved login credentials through silent re-login on the background pass', async () => {
+    let h!: Awaited<ReturnType<typeof setup>>;
+    let reloginCalls = 0;
+    h = await setup(
+      {},
+      {
+        autoRelogin: async (accountId) => {
+          reloginCalls += 1;
+          const account = h.store.getAccount(accountId)!;
+          const secret = h.store.decryptSecret(account);
+          await h.store.saveAccount({
+            ...account,
+            secretCipher: h.store.encryptSecret({
+              ...secret,
+              accessToken: 'reauth-fresh-token',
+              refreshToken: 'reauth-fresh-refresh'
+            }),
+            hasRefreshToken: true,
+            lastRefreshedAt: NOW_ISO,
+            status: 'ok'
+          });
+          return true;
+        }
+      }
+    );
+    const bundle = tokenBundle({ email: 'reauth@example.com', accountId: 'acct-reauth' });
+    const parsed = parseAuthJson(authJson(bundle));
+    if (!parsed.ok) throw new Error('fixture token is invalid');
+    const added = await h.service.completeLogin({
+      parsed: parsed.value,
+      login: { email: 'reauth@example.com', password: 'pw-reauth' }
+    });
+    expect(added.refreshError).toBeUndefined();
+    const refreshBefore = h.log.refreshCalls;
+    await h.store.updateAccount(added.accountId, {
+      status: 'reauth',
+      statusCode: 'auth',
+      statusMessage: '刷新令牌已失效',
+      lastRefreshedAt: NOW_ISO
+    });
+
+    const summary = await h.service.renewExpiringTokens();
+    expect(summary).toMatchObject({ checked: 1, renewed: 1, failed: 0 });
+    expect(h.log.refreshCalls).toBe(refreshBefore);
+    expect(reloginCalls).toBe(1);
+    const stored = h.store.getAccount(added.accountId)!;
+    expect(stored.status).toBe('ok');
+    expect(h.store.decryptSecret(stored).accessToken).toBe('reauth-fresh-token');
+  });
+
+  it('never invokes silent re-login without saved login credentials or on transient network errors', async () => {
+    let reloginCalls = 0;
+    let refreshStatus = 400;
+    const h = await setup(
+      {
+        refresh: () =>
+          refreshStatus === 400
+            ? { status: 400, body: { error: 'invalid_grant', error_description: 'refresh token revoked' } }
+            : { status: 503, body: {} }
+      },
+      {
+        autoRelogin: async () => {
+          reloginCalls += 1;
+          return true;
+        }
+      }
+    );
+    const bundle = tokenBundle({ email: 'nologin@example.com', accountId: 'acct-nologin' });
+    const added = await h.service.addCredential({
+      kind: 'fields',
+      accessToken: bundle.accessToken,
+      refreshToken: bundle.refreshToken,
+      idToken: bundle.idToken,
+      accountId: bundle.accountId
+    });
+    expect(added.refreshError).toBeUndefined();
+    await h.store.updateAccount(added.accountId, { lastRefreshedAt: new Date(0).toISOString() });
+
+    const revoked = await h.service.renewExpiringTokens();
+    expect(revoked.failed).toBe(1);
+    expect(reloginCalls).toBe(0);
+    expect(h.store.getAccount(added.accountId)?.status).toBe('reauth');
+
+    refreshStatus = 503;
+    await h.store.updateAccount(added.accountId, {
+      status: 'ok',
+      lastRefreshedAt: new Date(0).toISOString()
+    });
+    const transient = await h.service.renewExpiringTokens();
+    expect(transient.failed).toBe(1);
+    expect(reloginCalls).toBe(0);
+  });
+
+  it('caps silent re-login attempts per hour when it keeps failing', async () => {
+    let h!: Awaited<ReturnType<typeof setup>>;
+    let reloginCalls = 0;
+    h = await setup(
+      { refresh: () => ({ status: 400, body: { error: 'invalid_grant' } }) },
+      {
+        autoRelogin: async () => {
+          reloginCalls += 1;
+          return false;
+        }
+      }
+    );
+    const bundle = tokenBundle({ email: 'cap@example.com', accountId: 'acct-cap' });
+    const parsed = parseAuthJson(authJson(bundle));
+    if (!parsed.ok) throw new Error('fixture token is invalid');
+    const added = await h.service.completeLogin({
+      parsed: parsed.value,
+      login: { email: 'cap@example.com', password: 'pw-cap' }
+    });
+    expect(added.refreshError).toBeUndefined();
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      const summary = await h.service.renewExpiringTokens();
+      expect(summary.failed).toBe(1);
+    }
+    expect(reloginCalls).toBe(3);
   });
 
   it('refreshes subscription renewal and cancellation status in the background without touching quota', async () => {

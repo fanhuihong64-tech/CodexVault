@@ -8,6 +8,11 @@ import type {
   DiagnosticEntry,
   DiagnosticsSummary
 } from '../../shared/types';
+import { resolveCodexEnvironment, toCodexEnvironmentInfo } from '../codex';
+import { extractHumanMessage, parseCodexErrors } from '../codex/errors/aggregate';
+import { redactDiagnosticText } from '../codex/errors/redact';
+import { summarizeReconnect } from '../codex/logs/reconnect';
+import type { RawCodexLogEntry } from '../codex/types';
 import {
   collectDesktopLogFiles,
   describeCodexLogSources,
@@ -18,19 +23,12 @@ import {
   type SqliteLogRow
 } from './codex-logs';
 
+export { redactDiagnosticText };
+
 const MAX_APP_ENTRIES = 80;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_CODEX_FILES = 4;
 const MAX_ERRORS = 60;
-const MAX_CODEX_SAMPLES = 200;
-
-export function redactDiagnosticText(raw: string): string {
-  return String(raw ?? '')
-    .replace(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '[redacted-jwt]')
-    .replace(/Bearer\s+[A-Za-z0-9._-]{12,}/gi, 'Bearer [redacted]')
-    .replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, '[redacted-key]')
-    .slice(0, 600);
-}
 
 export function diagnosticsLogPath(dataDir: string): string {
   return join(dataDir, 'logs', 'diagnostics.jsonl');
@@ -154,11 +152,14 @@ export interface ScanCodexLogsOptions {
 export interface CodexSignalScan {
   available: boolean;
   errorCount: number;
+  noiseCount: number;
   errors: CodexErrorEntry[];
   reconnects: CodexReconnectSummary;
   realtime: CodexRealtimeSummary;
   nativeApps: NativeAppState[];
   sqliteMaxId: number;
+  sources: CodexLogSource[];
+  logSources: { sqlite: boolean; text: boolean };
 }
 
 const VOICE_LINE = /Voice chat took too long to start|Failed to start realtime|avatar-overlay-realtime.*error/i;
@@ -173,7 +174,7 @@ function rowIso(row: SqliteLogRow): { iso: string; ms: number } | null {
 
 /**
  * Collects every Codex signal CodexVault understands: desktop log files (Store container and the legacy path)
- * plus the core log database the new builds write.
+ * plus the core log database the new builds write. Raw entries are then classified and aggregated by rules.
  */
 async function collectCodexSignals(
   env: NodeJS.ProcessEnv,
@@ -183,18 +184,19 @@ async function collectCodexSignals(
 ): Promise<CodexSignalScan> {
   const codexHome = options.codexHome ?? resolveCodexHomeForLogs(env);
   const sinceMs = sinceIso ? Date.parse(sinceIso) : NaN;
+  const hasSince = Number.isFinite(sinceMs);
   const files = await collectDesktopLogFiles(env, options.maxFiles ?? MAX_CODEX_FILES);
   const sqlite = await readSqliteLogRows(codexHome, {
     ...(options.sqliteSinceId !== undefined ? { sinceId: options.sqliteSinceId } : {})
   });
 
-  let errorCount = 0;
-  const collected: CodexErrorEntry[] = [];
   let scheduledCount = 0;
   let websocketErrorCount = 0;
   let sqliteStreamFailures = 0;
   let voiceFailures = 0;
   const nativeApps: NativeAppState[] = [];
+  const rawEntries: RawCodexLogEntry[] = [];
+  const textLines: string[] = [];
   const reconnectState: {
     lastAt: { iso: string; ms: number } | null;
     lastMessage?: string;
@@ -229,8 +231,9 @@ async function collectCodexSignals(
     for (const rawLine of text.split(/\r?\n/)) {
       const line = rawLine.trim();
       if (!line) continue;
+      textLines.push(line);
       const time = lineTimestamp(line);
-      const beforeBaseline = time && Number.isFinite(sinceMs) && time.ms <= sinceMs;
+      const beforeBaseline = time && hasSince && time.ms <= sinceMs;
       if (time && !beforeBaseline) {
         // Durable app-server reconnect telemetry: count scheduled reconnect cycles (one per failed attempt).
         if (line.includes('app_server_connection.reconnect_scheduled')) {
@@ -257,19 +260,22 @@ async function collectCodexSignals(
       const match = levelPattern.exec(line);
       if (!match) continue;
       const atMs = Date.parse(match[1]);
-      if (Number.isFinite(sinceMs) && Number.isFinite(atMs) && atMs <= sinceMs) continue;
-      errorCount += 1;
-      if (collected.length < MAX_CODEX_SAMPLES) {
-        const entry: CodexErrorEntry = {
-          at: match[1],
-          level: match[2].toLowerCase(),
-          message: redactDiagnosticText(match[3] || '(empty)').slice(0, 480),
-          file: basename(item.file)
-        };
-        const detail = redactDiagnosticText(line).slice(0, 600);
-        if (detail && detail !== entry.message) entry.detail = detail;
-        collected.push(entry);
-      }
+      if (!Number.isFinite(atMs)) continue;
+      if (hasSince && atMs <= sinceMs) continue;
+      const message = match[3] || '(empty)';
+      const scope = /^\[([^\]]{1,60})\]/.exec(message)?.[1]?.trim();
+      const entry: RawCodexLogEntry = {
+        at: new Date(atMs).toISOString(),
+        atMs,
+        level: match[2].toLowerCase(),
+        source: 'text',
+        message,
+        file: basename(item.file)
+      };
+      if (scope) entry.target = scope;
+      const detail = redactDiagnosticText(line).slice(0, 600);
+      if (detail) entry.detail = detail;
+      rawEntries.push(entry);
     }
   }
 
@@ -279,7 +285,13 @@ async function collectCodexSignals(
     const body = String(row.body ?? '');
     const level = String(row.level ?? '').toLowerCase();
     const target = String(row.target ?? '');
-    const isStream = STREAM_SQLITE.test(body) && (target.includes('responses') || target.includes('http_client') || target.includes('remote_control') || target.includes('startup_prewarm') || target.includes('responses_retry'));
+    const isStream =
+      STREAM_SQLITE.test(body) &&
+      (target.includes('responses') ||
+        target.includes('http_client') ||
+        target.includes('remote_control') ||
+        target.includes('startup_prewarm') ||
+        target.includes('responses_retry'));
     const isVoice = target.includes('realtime') && VOICE_SQLITE.test(body);
     if (isStream) {
       sqliteStreamFailures += 1;
@@ -294,28 +306,29 @@ async function collectCodexSignals(
         reconnectState.lastConnectedAt = time;
       }
     }
-    if (level === 'error' || level === 'fatal' || level === 'critical') {
-      errorCount += 1;
-      if (collected.length < MAX_CODEX_SAMPLES) {
-        const entry: CodexErrorEntry = {
-          at: time.iso,
-          level,
-          message: redactDiagnosticText(body.slice(-240) || '(empty)'),
-          file: target || undefined
-        };
-        const detail = redactDiagnosticText(body);
-        if (detail && detail !== entry.message) entry.detail = detail;
-        collected.push(entry);
-      }
-    }
+    if (!(level === 'error' || level === 'fatal' || level === 'critical' || level === 'warn' || level === 'warning')) continue;
+    if (hasSince && time.ms <= sinceMs) continue;
+    const normalizedLevel = level === 'warning' ? 'warn' : level;
+    const file = row.file ? basename(row.file) : target;
+    const entry: RawCodexLogEntry = {
+      at: time.iso,
+      atMs: time.ms,
+      level: normalizedLevel,
+      source: 'sqlite',
+      message: extractHumanMessage(body),
+      ...(target ? { target } : {}),
+      ...(file ? { file } : {})
+    };
+    const detail = redactDiagnosticText(body);
+    if (detail) entry.detail = detail;
+    rawEntries.push(entry);
   }
 
-  collected.sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
-  const errors = collected.slice(0, limit);
+  const parsed = parseCodexErrors(rawEntries, { limit });
   const reconnectCount = Math.max(scheduledCount, websocketErrorCount) + sqliteStreamFailures;
   const lastAt = reconnectState.lastAt;
   const lastConnectedAt = reconnectState.lastConnectedAt;
-  const reconnects: CodexReconnectSummary =
+  let reconnects: CodexReconnectSummary =
     reconnectCount > 0
       ? {
           count: reconnectCount,
@@ -326,6 +339,11 @@ async function collectCodexSignals(
     if (lastAt) reconnects.lastAt = lastAt.iso;
     if (reconnectState.lastMessage) reconnects.lastMessage = reconnectState.lastMessage;
     if (lastConnectedAt) reconnects.lastConnectedAt = lastConnectedAt.iso;
+  } else {
+    // Newer desktop builds also emit chatgpt_pubsub reconnect telemetry; use it only when the durable
+    // app-server markers and SQLite stream failures are absent.
+    const fallback = summarizeReconnect(textLines, hasSince ? sinceMs : undefined);
+    if (fallback.count > 0) reconnects = fallback;
   }
 
   const available = files.length > 0 || sqlite.available;
@@ -340,21 +358,49 @@ async function collectCodexSignals(
       '实时语音的媒体走 WebRTC（UDP），HTTP 代理无法承载；请使用 TUN/全局代理，并确认系统代理绕过列表未包含 OpenAI 域名。';
   }
 
-  return { available, errorCount, errors, reconnects, realtime, nativeApps, sqliteMaxId: sqlite.maxId };
+  const sources = await describeCodexLogSources(env, codexHome).catch((): CodexLogSource[] => []);
+  const logSources = {
+    sqlite: sources.some((source) => source.key === 'sqlite' && source.available),
+    text: sources.some((source) => source.key !== 'sqlite' && source.available)
+  };
+  return {
+    available,
+    errorCount: parsed.errorCount,
+    noiseCount: parsed.noiseCount,
+    errors: parsed.errors,
+    reconnects,
+    realtime,
+    nativeApps,
+    sqliteMaxId: sqlite.maxId,
+    sources,
+    logSources
+  };
 }
 
 /**
- * Scans the newest Codex logs (Store container, legacy desktop path and the core log database) for
- * error/fatal entries and reconnect cycles. Errors at or before sinceIso are treated as acknowledged.
+ * Scans the newest Codex logs (Store container, legacy desktop path and the core log database),
+ * classifies errors into rules, filters noise from errorCount and keeps noise groups expandable.
  */
 export async function scanCodexLogs(
   env: NodeJS.ProcessEnv = process.env,
   limit = MAX_ERRORS,
   sinceIso?: string,
   options: ScanCodexLogsOptions = {}
-): Promise<{ available: boolean; errorCount: number; errors: CodexErrorEntry[]; reconnects: CodexReconnectSummary }> {
+): Promise<{
+  available: boolean;
+  errorCount: number;
+  noiseCount: number;
+  errors: CodexErrorEntry[];
+  reconnects: CodexReconnectSummary;
+}> {
   const scan = await collectCodexSignals(env, limit, sinceIso, options);
-  return { available: scan.available, errorCount: scan.errorCount, errors: scan.errors, reconnects: scan.reconnects };
+  return {
+    available: scan.available,
+    errorCount: scan.errorCount,
+    noiseCount: scan.noiseCount,
+    errors: scan.errors,
+    reconnects: scan.reconnects
+  };
 }
 
 /** Latest reconnect state only (used by the background proxy guard). */
@@ -397,20 +443,25 @@ export async function getDiagnosticsSummary(
     ...options,
     ...(cleared.sqliteMaxId !== undefined ? { sqliteSinceId: cleared.sqliteMaxId } : {})
   };
-  const codex = await collectCodexSignals(env, MAX_ERRORS, cleared.clearedAt, scanOptions);
-  const codexHome = options.codexHome ?? resolveCodexHomeForLogs(env);
-  const sources: CodexLogSource[] = await describeCodexLogSources(env, codexHome).catch(() => []);
+  const [codex, environment] = await Promise.all([
+    collectCodexSignals(env, MAX_ERRORS, cleared.clearedAt, scanOptions),
+    resolveCodexEnvironment(env)
+  ]);
+  const codexEnvironment = toCodexEnvironmentInfo(environment);
+  codexEnvironment.logSources = { ...codex.logSources };
   const summary: DiagnosticsSummary = {
     checkedAt,
     codexLogAvailable: codex.available,
     codexErrorCount: codex.errorCount,
     codexErrors: codex.errors,
+    codexNoiseCount: codex.noiseCount,
+    codexEnvironment,
     codexReconnects: codex.reconnects,
     codexRealtime: codex.realtime,
     appErrors,
     logFile: diagnosticsLogPath(dataDir)
   };
-  if (sources.length) summary.codexSources = sources;
+  if (codex.sources.length) summary.codexSources = codex.sources;
   if (cleared.clearedAt) summary.codexClearedAt = cleared.clearedAt;
   return summary;
 }

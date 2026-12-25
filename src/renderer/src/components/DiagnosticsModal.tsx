@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ClipboardCopy, RefreshCw, ScrollText, Trash2, Wrench, X } from 'lucide-react';
-import type { DiagnosticsSummary } from '@shared/types';
+import type { CodexEnvironmentInfo, CodexErrorEntry, DiagnosticsSummary } from '@shared/types';
 import type { AsyncState } from '../lib/async-data';
 import { diagnosticsResource } from '../lib/diagnostics-resource';
 import { formatDateTime } from '../lib/format';
@@ -9,6 +9,57 @@ import { Modal } from './Modal';
 interface DiagnosticsModalProps {
   onClose: () => void;
   onNotify: (tone: 'success' | 'error' | 'info', title: string, message?: string) => void;
+}
+
+const CATEGORY_LABELS: Record<string, string> = {
+  network: '网络',
+  mcp: 'MCP',
+  thread: '会话',
+  tool: '工具',
+  storage: '存储',
+  environment: '环境',
+  telemetry: '遥测',
+  ui: '界面',
+  runtime: '运行时',
+  unknown: '其他'
+};
+
+function categoryLabel(category?: string): string | undefined {
+  if (!category) return undefined;
+  return CATEGORY_LABELS[category] ?? '其他';
+}
+
+function flavorLabel(flavor: string): string {
+  if (flavor === 'desktop-msix') return '桌面版（Store）';
+  if (flavor === 'desktop-standalone') return '桌面版（独立）';
+  if (flavor === 'desktop-macos') return '桌面版（macOS）';
+  return '桌面版';
+}
+
+function describeEnvironment(env?: CodexEnvironmentInfo): string | undefined {
+  if (!env) return undefined;
+  const parts: string[] = [];
+  if (env.desktop) parts.push(flavorLabel(env.desktop.flavor) + (env.desktop.version ? ' ' + env.desktop.version : ''));
+  else parts.push('桌面版未检测到');
+  parts.push(env.cli && env.cli.available ? 'CLI ' + (env.cli.version ?? '已检测') : 'CLI 未检测到');
+  const sources: string[] = [];
+  if (env.logSources.sqlite) sources.push('SQLite 日志');
+  if (env.logSources.text) sources.push('文本日志');
+  parts.push('日志源 ' + (sources.length ? sources.join(' + ') : '不可用'));
+  return parts.join(' · ');
+}
+
+function occurrencesOf(entry: CodexErrorEntry): number {
+  return entry.occurrences ?? 1;
+}
+
+function rawSamplesOf(entry: CodexErrorEntry): string[] {
+  const list = entry.samples && entry.samples.length ? entry.samples : entry.detail ? [entry.detail] : [];
+  const unique: string[] = [];
+  for (const sample of list) {
+    if (sample && sample !== entry.message && !unique.includes(sample)) unique.push(sample);
+  }
+  return unique;
 }
 
 async function copyToClipboard(text: string): Promise<boolean> {
@@ -37,7 +88,16 @@ async function copyToClipboard(text: string): Promise<boolean> {
 function buildReportText(summary: DiagnosticsSummary): string {
   const lines: string[] = [];
   lines.push('CodexVault 诊断报告 · ' + formatDateTime(summary.checkedAt));
-  lines.push('Codex 报错：' + summary.codexErrorCount + ' 条' + (summary.codexLogAvailable ? '' : '（未找到日志目录）'));
+  const environment = describeEnvironment(summary.codexEnvironment);
+  if (environment) lines.push('Codex 环境：' + environment);
+  const noiseCount = summary.codexNoiseCount ?? 0;
+  lines.push(
+    'Codex 报错：' +
+      summary.codexErrorCount +
+      ' 次' +
+      (noiseCount > 0 ? '（另有噪声 ' + noiseCount + ' 次已忽略）' : '') +
+      (summary.codexLogAvailable ? '' : '（未找到日志目录）')
+  );
   if (summary.codexReconnects && summary.codexReconnects.count > 0) {
     lines.push(
       'Codex 重连：' +
@@ -48,10 +108,60 @@ function buildReportText(summary: DiagnosticsSummary): string {
         (summary.codexReconnects.lastMessage ? ' · ' + summary.codexReconnects.lastMessage : '')
     );
   }
+  if (summary.codexRealtime && summary.codexRealtime.voiceFailures + summary.codexRealtime.streamFailures > 0) {
+    lines.push(
+      '实时通道异常：语音 ' +
+        summary.codexRealtime.voiceFailures +
+        ' 次 · 流式 ' +
+        summary.codexRealtime.streamFailures +
+        ' 次' +
+        (summary.codexRealtime.advice ? ' · ' + summary.codexRealtime.advice : '')
+    );
+  }
+  if (summary.codexSources?.length) {
+    lines.push(
+      '日志来源：' + summary.codexSources.map((source) => source.label + (source.available ? '可用' : '缺失')).join(' · ')
+    );
+  }
   if (summary.codexClearedAt) lines.push('上次清理：' + formatDateTime(summary.codexClearedAt));
-  for (const entry of summary.codexErrors) {
-    lines.push('- [' + entry.level.toUpperCase() + '] ' + entry.at + (entry.file ? ' · ' + entry.file : ''));
-    lines.push('  ' + (entry.detail ?? entry.message));
+  const realErrors = summary.codexErrors.filter((entry) => !entry.noise);
+  const noiseErrors = summary.codexErrors.filter((entry) => entry.noise);
+  for (const entry of realErrors) {
+    lines.push(
+      '- [' +
+        entry.level.toUpperCase() +
+        '] ' +
+        (entry.title ?? entry.message) +
+        ' ×' +
+        occurrencesOf(entry) +
+        ' · 最近 ' +
+        entry.at +
+        (entry.category ? ' · ' + categoryLabel(entry.category) : '') +
+        (entry.file ? ' · ' + entry.file : '')
+    );
+    if (entry.title && entry.message && entry.title !== entry.message) lines.push('  消息：' + entry.message);
+    if (entry.cause) lines.push('  原因：' + entry.cause);
+    if (entry.suggestion) lines.push('  建议：' + entry.suggestion);
+    const sample = rawSamplesOf(entry)[0];
+    if (sample) lines.push('  ' + sample.split(/\r?\n/)[0]);
+  }
+  if (noiseErrors.length) {
+    lines.push('');
+    lines.push('噪声（已忽略，' + noiseCount + ' 次）：');
+    for (const entry of noiseErrors) {
+      lines.push(
+        '- [' +
+          entry.level.toUpperCase() +
+          '] ' +
+          (entry.title ?? entry.message) +
+          ' ×' +
+          occurrencesOf(entry) +
+          ' · 最近 ' +
+          entry.at
+      );
+      const sample = rawSamplesOf(entry)[0];
+      if (sample) lines.push('  ' + sample.split(/\r?\n/)[0]);
+    }
   }
   if (summary.appErrors.length) {
     lines.push('');
@@ -131,11 +241,16 @@ export function DiagnosticsModal({ onClose, onNotify }: DiagnosticsModalProps) {
   };
 
   const codexErrors = summary?.codexErrors ?? [];
+  const realErrors = codexErrors.filter((entry) => !entry.noise);
+  const noiseErrors = codexErrors.filter((entry) => entry.noise);
   const appErrors = summary?.appErrors ?? [];
-  const totalErrors = (summary?.codexErrorCount ?? 0) + appErrors.length;
+  const noiseCount = summary?.codexNoiseCount ?? noiseErrors.reduce((sum, entry) => sum + occurrencesOf(entry), 0);
+  const shownRealOccurrences = realErrors.reduce((sum, entry) => sum + occurrencesOf(entry), 0);
+  const hasAnyIssue = (summary?.codexErrorCount ?? 0) + appErrors.length + noiseCount > 0;
   const loading = state.loading || state.refreshing;
   const reconnects = summary?.codexReconnects;
   const showReconnect = Boolean(reconnects && reconnects.active && reconnects.count >= 2);
+  const environment = describeEnvironment(summary?.codexEnvironment);
 
   return (
     <Modal titleId="diagnostics-modal-title" onClose={onClose} className="modal--diagnostics">
@@ -162,6 +277,11 @@ export function DiagnosticsModal({ onClose, onNotify }: DiagnosticsModalProps) {
           <span className={'diag-chip' + (summary && summary.codexErrorCount > 0 ? ' is-danger' : '')}>
             Codex 报错 <b>{summary ? summary.codexErrorCount : '—'}</b>
           </span>
+          {summary && noiseCount > 0 && (
+            <span className="diag-chip diag-chip--plain">
+              噪声 <b>{noiseCount}</b>
+            </span>
+          )}
           <span className={'diag-chip' + (appErrors.length > 0 ? ' is-warn' : '')}>
             应用异常 <b>{summary ? appErrors.length : '—'}</b>
           </span>
@@ -175,6 +295,11 @@ export function DiagnosticsModal({ onClose, onNotify }: DiagnosticsModalProps) {
             <span className="diag-chip is-warn">
               实时通道异常 <b>{summary.codexRealtime.voiceFailures + summary.codexRealtime.streamFailures}</b>
             </span>
+          )}
+          {summary && environment && (
+            <p className="diag-env" title={summary.codexEnvironment?.codexHome}>
+              {environment}
+            </p>
           )}
         </div>
 
@@ -208,32 +333,76 @@ export function DiagnosticsModal({ onClose, onNotify }: DiagnosticsModalProps) {
               <section className="diag-section">
                 <div className="diag-section__head">
                   <h3>Codex 报错</h3>
-                  <span>{summary.codexErrors.length < summary.codexErrorCount ? '显示最近 ' + summary.codexErrors.length + ' 条' : '共 ' + summary.codexErrorCount + ' 条'}</span>
+                  <span>
+                    {summary.codexErrorCount > 0 ? '共 ' + summary.codexErrorCount + ' 次 · ' + realErrors.length + ' 组' : '共 0 次'}
+                  </span>
                 </div>
-                {codexErrors.length > 0 ? (
+                {realErrors.length > 0 ? (
                   <ul className="diag-detail-list">
-                    {codexErrors.map((entry, index) => (
-                      <li key={entry.at + '-' + index} className={'diag-detail diag-detail--' + levelTone(entry.level)}>
-                        <div className="diag-detail__meta">
-                          <span className={'diag-level diag-level--' + levelTone(entry.level)}>{entry.level}</span>
-                          <span className="diag-detail__time">{formatDateTime(entry.at)}</span>
-                          {entry.file && <span className="diag-detail__file">{entry.file}</span>}
-                        </div>
-                        <p className="diag-detail__message">{entry.message}</p>
-                        {entry.detail && entry.detail !== entry.message && (
-                          <details className="diag-detail__raw">
-                            <summary>原始日志</summary>
-                            <code>{entry.detail}</code>
-                          </details>
-                        )}
-                      </li>
-                    ))}
+                    {realErrors.map((entry, index) => {
+                      const samples = rawSamplesOf(entry);
+                      return (
+                        <li key={entry.id ?? entry.at + '-' + index} className={'diag-detail diag-detail--' + levelTone(entry.level)}>
+                          <div className="diag-detail__meta">
+                            <span className={'diag-level diag-level--' + levelTone(entry.level)}>{entry.level}</span>
+                            {entry.category && <span className="diag-detail__category">{categoryLabel(entry.category)}</span>}
+                            {occurrencesOf(entry) > 1 && <span className="diag-detail__count">×{occurrencesOf(entry)}</span>}
+                            <span className="diag-detail__time">{formatDateTime(entry.at)}</span>
+                            {entry.file && <span className="diag-detail__file">{entry.file}</span>}
+                          </div>
+                          <p className="diag-detail__title">{entry.title ?? entry.message}</p>
+                          {entry.title && entry.message && entry.title !== entry.message && (
+                            <p className="diag-detail__message">{entry.message}</p>
+                          )}
+                          {entry.cause && <p className="diag-detail__cause">{entry.cause}</p>}
+                          {entry.suggestion && <p className="diag-detail__suggestion">建议：{entry.suggestion}</p>}
+                          {samples.length > 0 && (
+                            <details className="diag-detail__raw">
+                              <summary>样本与原始日志</summary>
+                              {samples.map((sample, sampleIndex) => (
+                                <code key={sampleIndex}>{sample}</code>
+                              ))}
+                            </details>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ul>
                 ) : (
                   <div className="diag-empty">{summary.codexLogAvailable ? '未发现 Codex 报错' : '未找到 Codex 日志目录'}</div>
                 )}
-                {summary.codexErrorCount > summary.codexErrors.length && (
-                  <p className="diag-more">还有 {summary.codexErrorCount - summary.codexErrors.length} 条较早的报错；点击一键清理后可重新从零开始计数。</p>
+                {summary.codexErrorCount > shownRealOccurrences && (
+                  <p className="diag-more">还有 {summary.codexErrorCount - shownRealOccurrences} 次较早的报错；点击一键清理后可重新从零开始计数。</p>
+                )}
+                {noiseErrors.length > 0 && (
+                  <details className="diag-noise">
+                    <summary>
+                      已忽略噪声 · {noiseErrors.length} 组 / {noiseCount} 次
+                    </summary>
+                    <ul className="diag-detail-list">
+                      {noiseErrors.map((entry, index) => {
+                        const samples = rawSamplesOf(entry);
+                        return (
+                          <li key={entry.id ?? 'noise-' + index} className="diag-detail diag-detail--noise">
+                            <div className="diag-detail__meta">
+                              <span className="diag-level diag-level--neutral">{entry.level}</span>
+                              {entry.category && <span className="diag-detail__category">{categoryLabel(entry.category)}</span>}
+                              {occurrencesOf(entry) > 1 && <span className="diag-detail__count">×{occurrencesOf(entry)}</span>}
+                              <span className="diag-detail__time">{formatDateTime(entry.at)}</span>
+                              {entry.file && <span className="diag-detail__file">{entry.file}</span>}
+                            </div>
+                            <p className="diag-detail__title">{entry.title ?? entry.message}</p>
+                            {samples.length > 0 && (
+                              <details className="diag-detail__raw">
+                                <summary>原始日志</summary>
+                                <code>{samples[0]}</code>
+                              </details>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
                 )}
               </section>
 
@@ -290,7 +459,7 @@ export function DiagnosticsModal({ onClose, onNotify }: DiagnosticsModalProps) {
               type="button"
               className="btn btn--secondary btn--xs diag-clear-btn"
               onClick={() => void handleClear()}
-              disabled={clearing || !summary || totalErrors === 0}
+              disabled={clearing || !summary || !hasAnyIssue}
             >
               <Trash2 size={13} />
               {clearing ? '清理中…' : '一键清理'}

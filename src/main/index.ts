@@ -342,6 +342,8 @@ async function bootstrap(): Promise<void> {
     appVersion: app.getVersion(),
     encryptionAvailable: () => cryptoProvider.isAvailable(),
     proxyInjection: () => !codexCapabilities.nativeSystemProxy,
+    autoRelogin: (accountId) =>
+      loginController ? loginController.reloginSilently(accountId) : Promise.resolve(false),
     onChange: (snapshot) => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send(IPC.snapshotEvent, snapshot);
