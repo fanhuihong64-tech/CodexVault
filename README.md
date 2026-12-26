@@ -3,10 +3,20 @@
 ![CodexVault 标志](resources/logo.svg)
 
 本地优先的 Codex 多账户凭证、额度与账号切换工具。  
-**版本 1.6.3 · 开发者 Zaaaki**  
-**Windows x64 已构建｜Windows + macOS 双端架构**
+**版本 2.0.0 Fusion（Tauri 2 + Rust）· 开发者 Zaaaki**  
+**Windows x64 已构建｜Rust 统一内核 + 流体玻璃一体化工作台｜兼容 v1 保险库**
 
 源码仓库：[github.com/fanhuihong64-tech/CodexVault](https://github.com/fanhuihong64-tech/CodexVault) · [MIT License](LICENSE)
+
+## v2.0.0 Fusion：Rust 内核 + 流体玻璃一体化工作台
+
+- **融合式架构**：Electron 主进程迁移为 Tauri 2 + 100% Rust 命令层，统一承载凭证保险库、Codex auth.json 切换、额度刷新、进程控制、系统代理探测与用户级环境同步；前端以独立 `ui/` React 19 应用运行在 WebView2 中，与旧 `vault.json` / 隔离空间数据完全兼容。
+- **流体玻璃光影追踪**：全屏流体光晕随指针缓慢视差漂移，所有玻璃卡片实时追踪指针位置生成镜面高光，交互卡片带轻微 3D 透视；支持「深邃流体 / 晨雾气膜 / 跟随系统」三套主题。
+- **一体化工作台**：顶部融合脉冲条贯穿账户、代理、Codex 进程与诊断；融合总览、账户空间、网络适配、诊断分析、系统设置五个页面共享同一套状态与快捷操作，不再在多个工具间切换。
+- **Codex 深度适配**：扫描 Store 版 `app.asar` 的 `NODE_USE_ENV_PROXY` 门控与 `codex.exe` 的原生代理能力，恢复 `HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY=1` 注入；通过 `chatgpt-desktop.exe` 应用执行别名启动，既继承代理环境又保留 MSIX 包身份；自动同步用户级代理环境。
+- **代理链路修复**：Windows 以系统代理注册表为唯一事实来源，避免 CodexVault 自己写入的用户级变量反向遮蔽系统代理变化；`user-proxy-env.json` 管理记录在注册表已匹配时也会补写，清理流程不再删除仍在使用的代理状态文件。
+- **诊断与网络探测**：Rust 侧读取 `%LOCALAPPDATA%\Codex\Logs` 与 `~/.codex/logs_2.sqlite`，聚合错误、折叠 WARN/UI 噪声，区分本地注入失败与上游波动；分层探测系统代理、DNS、经代理后端与 durable WebSocket 重连状态。
+- **运行与构建**：`npm run ui:dev`（浏览器预览）、`npm run ui:build`（仅构建前端）、`npm run tauri:dev`（Tauri 开发）、`npm run tauri:build`（NSIS 安装器）。Tauri 产物位于 `src-tauri/target/release/`，当前已复制为 `dist/CodexVault-Tauri-Setup-2.0.0-x64.exe`。
 
 ## v1.6.3 更新：durable WebSocket 代理修复与 Codex 深度适配
 

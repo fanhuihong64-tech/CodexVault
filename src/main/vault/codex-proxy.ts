@@ -118,21 +118,28 @@ async function defaultScutil(): Promise<string> {
 export async function detectSystemProxy(options: DetectSystemProxyOptions = {}): Promise<SystemProxyInfo | undefined> {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
+  // On Windows the OS proxy registry is authoritative. CodexVault writes user-level proxy
+  // variables itself, so preferring inherited process env would let a stale managed value
+  // shadow later proxy changes (or survive after the system proxy was disabled).
+  if (platform === 'win32') {
+    try {
+      const stdout = await (options.regQuery ?? defaultWindowsRegistry)();
+      return parseWindowsProxyRegistry(stdout);
+    } catch {
+      // Registry unavailable: fall through to explicit environment variables.
+    }
+  }
   for (const key of ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] as const) {
     const url = normalizeHttpProxyUrl(env[key]);
     if (url) return { url, source: 'env' };
   }
-  try {
-    if (platform === 'win32') {
-      const stdout = await (options.regQuery ?? defaultWindowsRegistry)();
-      return parseWindowsProxyRegistry(stdout);
-    }
-    if (platform === 'darwin') {
+  if (platform === 'darwin') {
+    try {
       const stdout = await (options.scutil ?? defaultScutil)();
       return parseScutilProxy(stdout);
+    } catch {
+      // scutil unavailable: treat as no system proxy.
     }
-  } catch {
-    // Registry / scutil unavailable: treat as no system proxy.
   }
   return undefined;
 }

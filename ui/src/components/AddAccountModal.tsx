@@ -1,0 +1,275 @@
+import { useEffect, useState } from 'react';
+import { Check, ClipboardPaste, FileJson, KeyRound, Laptop, RefreshCw, ScanSearch, Sparkles, Upload } from 'lucide-react';
+import { tauri } from '../api';
+import type { AddResult, LocalCandidate, ScanResult } from '../types';
+import { cn, errorMessage, formatDateTime, relativeTime } from '../lib';
+import { GlowCard, Modal, Pill } from './Glass';
+
+interface Props {
+  open: boolean;
+  onClose: () => void;
+  onDone: (result: AddResult) => void;
+}
+
+type Tab = 'scan' | 'json' | 'manual';
+
+export function AddAccountModal({ open, onClose, onDone }: Props) {
+  const [tab, setTab] = useState<Tab>('scan');
+  const [scan, setScan] = useState<ScanResult | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const [importingId, setImportingId] = useState<string | null>(null);
+  const [raw, setRaw] = useState('');
+  const [label, setLabel] = useState('');
+  const [note, setNote] = useState('');
+  const [accessToken, setAccessToken] = useState('');
+  const [refreshToken, setRefreshToken] = useState('');
+  const [idToken, setIdToken] = useState('');
+  const [accountId, setAccountId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const runScan = async () => {
+    setScanning(true);
+    setError(null);
+    try {
+      setScan(await tauri.scanLocal());
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setTab('scan');
+    void runScan();
+  }, [open]);
+
+  const importCandidate = async (candidate: LocalCandidate) => {
+    setImportingId(candidate.id);
+    setError(null);
+    try {
+      const result = await tauri.importLocal(candidate.id);
+      onDone(result);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setImportingId(null);
+    }
+  };
+
+  const submitJson = async () => {
+    if (!raw.trim()) {
+      setError('请粘贴 auth.json 内容。');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const input: Record<string, unknown> = { kind: 'auth_json', raw };
+      if (label.trim()) input.label = label.trim();
+      if (note.trim()) input.note = note.trim();
+      const result = await tauri.addCredential(input);
+      onDone(result);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const submitManual = async () => {
+    if (!accessToken.trim()) {
+      setError('请填写访问令牌（Access Token）。');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      const input: Record<string, unknown> = { kind: 'fields', access_token: accessToken.trim() };
+      if (label.trim()) input.label = label.trim();
+      if (note.trim()) input.note = note.trim();
+      if (refreshToken.trim()) input.refresh_token = refreshToken.trim();
+      if (idToken.trim()) input.id_token = idToken.trim();
+      if (accountId.trim()) input.account_id = accountId.trim();
+      const result = await tauri.addCredential(input);
+      onDone(result);
+      onClose();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="添加 Codex 账户"
+      subtitle="凭据只加密保存在本机隔离空间；支持本机扫描、auth.json 粘贴与手动令牌。"
+      size="lg"
+      footer={
+        tab === 'json' ? (
+          <>
+            <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
+            <button type="button" className="btn btn--primary" onClick={() => void submitJson()} disabled={submitting}>
+              {submitting ? '保存中…' : '解析并添加'}
+            </button>
+          </>
+        ) : tab === 'manual' ? (
+          <>
+            <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
+            <button type="button" className="btn btn--primary" onClick={() => void submitManual()} disabled={submitting}>
+              {submitting ? '保存中…' : '保存凭证'}
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn btn--ghost" onClick={onClose}>关闭</button>
+            <button type="button" className="btn btn--ghost" onClick={() => void runScan()} disabled={scanning}>
+              <RefreshCw size={14} className={cn(scanning && 'spin')} /> 重新扫描
+            </button>
+          </>
+        )
+      }
+    >
+      <div className="add-tabs" role="tablist">
+        <button type="button" className={cn('add-tab', tab === 'scan' && 'is-active')} onClick={() => { setTab('scan'); setError(null); }}>
+          <Laptop size={15} />
+          <span><strong>本机扫描</strong><small>读取现有 Codex auth.json</small></span>
+        </button>
+        <button type="button" className={cn('add-tab', tab === 'json' && 'is-active')} onClick={() => { setTab('json'); setError(null); }}>
+          <FileJson size={15} />
+          <span><strong>粘贴 auth.json</strong><small>直接导入完整 JSON</small></span>
+        </button>
+        <button type="button" className={cn('add-tab', tab === 'manual' && 'is-active')} onClick={() => { setTab('manual'); setError(null); }}>
+          <KeyRound size={15} />
+          <span><strong>手动令牌</strong><small>Access / Refresh Token</small></span>
+        </button>
+      </div>
+
+      {error ? <div className="form-error"><Sparkles size={14} /> {error}</div> : null}
+
+      {tab === 'scan' && (
+        <div className="scan-tab">
+          <div className="scan-paths">
+            {(scan?.paths || []).map((path) => (
+              <div key={path.path} className={cn('scan-path', path.exists && path.readable && 'is-found')}>
+                <span className="scan-path__dot" />
+                <div>
+                  <strong>{path.origin}</strong>
+                  <span className="mono ellipsis">{path.path}</span>
+                </div>
+                <Pill tone={path.exists && path.readable ? 'ok' : 'neutral'}>
+                  {path.exists ? (path.readable ? '可读' : '不可读') : '未找到'}
+                </Pill>
+              </div>
+            ))}
+          </div>
+
+          {scanning ? (
+            <div className="scan-loading"><ScanSearch size={18} className="spin" /> 正在扫描本机 Codex 登录位置…</div>
+          ) : scan?.candidates?.length ? (
+            <div className="candidate-list">
+              {scan.candidates.map((candidate) => (
+                <GlowCard key={candidate.id} className="candidate-card" tone={candidate.status === 'new' ? 'accent' : 'default'} interactive>
+                  <div className="candidate-card__icon">
+                    {candidate.authMode === 'api_key' ? <KeyRound size={19} /> : <Sparkles size={19} />}
+                  </div>
+                  <div className="candidate-card__text">
+                    <div className="candidate-card__title">
+                      <strong>{candidate.name || candidate.email || '未命名凭证'}</strong>
+                      <Pill tone={candidate.status === 'new' ? 'info' : candidate.status === 'update' ? 'ok' : 'danger'}>
+                        {candidate.status === 'new' ? '新发现' : candidate.status === 'update' ? '可更新' : '无效'}
+                      </Pill>
+                      {candidate.planType ? <Pill tone="violet">{candidate.planType.toUpperCase()}</Pill> : null}
+                    </div>
+                    <span>{candidate.email || candidate.accountId || candidate.origin}</span>
+                    <small className="mono ellipsis">{candidate.path}</small>
+                    {candidate.error ? <small className="is-danger">{candidate.error}</small> : null}
+                  </div>
+                  <div className="candidate-card__side">
+                    <small>{candidate.modifiedAt ? relativeTime(candidate.modifiedAt) : formatDateTime(scan.scannedAt)}</small>
+                    <button type="button" className="btn btn--primary btn--sm" onClick={() => void importCandidate(candidate)} disabled={!candidate.status || candidate.status === 'invalid' || importingId === candidate.id}>
+                      {importingId === candidate.id ? '导入中…' : <><Upload size={13} /> {candidate.status === 'update' ? '同步更新' : '导入'}</>}
+                    </button>
+                  </div>
+                </GlowCard>
+              ))}
+            </div>
+          ) : (
+            <div className="scan-empty">
+              <ScanSearch size={22} />
+              <strong>没有扫描到本机 Codex 登录</strong>
+              <span>请确认已登录 Store 版 Codex 或 CLI，也可以改用「粘贴 auth.json / 手动令牌」。</span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {tab === 'json' && (
+        <div className="add-form">
+          <label>
+            <span>auth.json 内容</span>
+            <textarea
+              className="mono"
+              rows={9}
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+              placeholder={'{\n  "OPENAI_API_KEY": null,\n  "tokens": { "access_token": "…", "refresh_token": "…", "id_token": "…" }\n}'}
+            />
+          </label>
+          <div className="form-grid">
+            <label>
+              <span>账户标签（可选）</span>
+              <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：主力账户" />
+            </label>
+            <label>
+              <span>备注（可选）</span>
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="团队 / 用途 / 计费信息" />
+            </label>
+          </div>
+          <div className="form-hint"><ClipboardPaste size={14} /> 支持完整 auth.json 或仅包含 tokens 的对象；未识别的字段会在切换账户时保留。</div>
+        </div>
+      )}
+
+      {tab === 'manual' && (
+        <div className="add-form">
+          <div className="form-grid">
+            <label>
+              <span>账户标签（可选）</span>
+              <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：Ops 备用" />
+            </label>
+            <label>
+              <span>备注（可选）</span>
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="团队共享 · 月度续费" />
+            </label>
+          </div>
+          <label>
+            <span>Access Token <em>*</em></span>
+            <textarea className="mono" rows={3} value={accessToken} onChange={(e) => setAccessToken(e.target.value)} placeholder="eyJhbGciOi…" />
+          </label>
+          <div className="form-grid">
+            <label>
+              <span>Refresh Token</span>
+              <textarea className="mono" rows={2} value={refreshToken} onChange={(e) => setRefreshToken(e.target.value)} placeholder="可选，用于静默续期" />
+            </label>
+            <label>
+              <span>ID Token</span>
+              <textarea className="mono" rows={2} value={idToken} onChange={(e) => setIdToken(e.target.value)} placeholder="可选，用于读取会员身份" />
+            </label>
+          </div>
+          <label>
+            <span>Account ID（可选）</span>
+            <input className="mono" value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder="ChatGPT Account ID" />
+          </label>
+        </div>
+      )}
+    </Modal>
+  );
+}

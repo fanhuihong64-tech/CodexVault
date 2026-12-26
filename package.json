@@ -1,6 +1,6 @@
 {
   "name": "codex-vault",
-  "version": "1.6.3",
+  "version": "2.0.0",
   "description": "CodexVault — local-first credential vault and quota ledger for Codex / ChatGPT accounts.",
   "author": "Zaaaki",
   "license": "MIT",
@@ -24,6 +24,10 @@
     "smoke": "node scripts/smoke.mjs",
     "icons": "node scripts/generate-icons.mjs",
     "theme:gen": "node scripts/gen-dark-theme.mjs",
+    "ui:dev": "vite --config ui/vite.config.mts",
+    "ui:build": "tsc --noEmit -p ui/tsconfig.json && vite build --config ui/vite.config.mts",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
     "dist:win": "npm run build && electron-builder --win --x64",
     "dist:win:dir": "npm run build && electron-builder --win --x64 --dir",
     "dist:mac": "npm run build && electron-builder --mac"

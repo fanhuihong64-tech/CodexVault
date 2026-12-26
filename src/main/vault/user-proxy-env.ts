@@ -141,13 +141,18 @@ export async function applyUserProxyEnv(
     await run('reg.exe', ['add', REG_KEY, '/v', key, '/t', 'REG_SZ', '/d', value, '/f']);
     changed = true;
   }
-  if (changed) {
+  // Keep the management record even when the registry already matches the desired values.
+  // Otherwise a missing state file leaves the managed variables impossible to clear safely.
+  const stateMatches = Boolean(previousState && userEnvMatches(previousState.applied, desired));
+  if (changed || !stateMatches) {
     await writeState(options.statePath, {
       version: 1,
       applied: desired,
       ...(baseNoProxy !== undefined ? { previousNoProxy: baseNoProxy } : { previousNoProxy: null }),
       at: (options.now ?? (() => new Date()))().toISOString()
     });
+  }
+  if (changed) {
     await broadcastEnvironmentChange({ ...options, run });
   }
   return { changed, values: desired };

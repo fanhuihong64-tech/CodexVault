@@ -49,18 +49,27 @@ describe('codex system proxy detection and launch env', () => {
     expect(parseScutilProxy(httpOnly)).toEqual({ url: 'http://127.0.0.1:8080', source: 'macos' });
   });
 
-  it('prefers proxy environment variables over the system registry', async () => {
+  it('prefers the Windows system proxy over inherited managed environment variables', async () => {
     let queried = false;
     const info = await detectSystemProxy({
       platform: 'win32',
       env: { HTTPS_PROXY: 'http://10.0.0.2:8888', HTTP_PROXY: 'http://10.0.0.3:8888' },
       regQuery: async () => {
         queried = true;
-        return '';
+        return '    ProxyEnable    REG_DWORD    0x1\n    ProxyServer    REG_SZ    127.0.0.1:7890\n';
       }
     });
-    expect(info).toEqual({ url: 'http://10.0.0.2:8888', source: 'env' });
-    expect(queried).toBe(false);
+    expect(info).toEqual({ url: 'http://127.0.0.1:7890', source: 'windows' });
+    expect(queried).toBe(true);
+  });
+
+  it('ignores inherited proxy variables when the Windows system proxy is disabled', async () => {
+    const info = await detectSystemProxy({
+      platform: 'win32',
+      env: { HTTPS_PROXY: 'http://10.0.0.2:8888', NODE_USE_ENV_PROXY: '1' },
+      regQuery: async () => '    ProxyEnable    REG_DWORD    0x0\n    ProxyServer    REG_SZ    127.0.0.1:7890\n'
+    });
+    expect(info).toBeUndefined();
   });
 
   it('injects HTTPS_PROXY + NODE_USE_ENV_PROXY and keeps loopback in NO_PROXY without mutating the base env', () => {

@@ -10,6 +10,11 @@ afterEach(async () => {
 });
 
 describe('legacy upgrade cleanup', () => {
+  it('keeps active proxy management files out of the reset list', () => {
+    expect(LEGACY_STATE_FILES).not.toContain('user-proxy-env.json');
+    expect(LEGACY_STATE_FILES).not.toContain('network-proxy.json');
+  });
+
   it('removes old state files, syncs the user environment and migrates settings', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'codexvault-legacy-'));
     dirs.push(dataDir);

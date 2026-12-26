@@ -13,10 +13,11 @@ export interface LegacyCleanupDeps {
   now?: () => Date;
 }
 
-/** Files written by earlier CodexVault versions that would confuse the new diagnostics and proxy policy. */
+/**
+ * Reset-only state files. Active proxy management files (user-proxy-env.json / network-proxy.json)
+ * are intentionally excluded: v1.6.3 still reads and updates them on every launch and proxy change.
+ */
 export const LEGACY_STATE_FILES = [
-  'user-proxy-env.json',
-  'network-proxy.json',
   'network-history.jsonl',
   'codex-cleared.json',
   'diagnostics.jsonl'

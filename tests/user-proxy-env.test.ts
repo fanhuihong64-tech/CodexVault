@@ -84,6 +84,25 @@ describe('user-level proxy environment', () => {
     expect(registry.values.NO_PROXY).toBe('localhost,127.0.0.1,::1');
   });
 
+  it('recreates the management record when the registry already matches the desired values', async () => {
+    const dir = await makeTempDir('codexvault-userenv-state-');
+    dirs.push(dir);
+    const statePath = join(dir, 'user-proxy-env.json');
+    const registry = fakeRegistry({
+      HTTPS_PROXY: 'http://127.0.0.1:7890',
+      HTTP_PROXY: 'http://127.0.0.1:7890',
+      NODE_USE_ENV_PROXY: '1',
+      NO_PROXY: 'localhost,127.0.0.1,::1'
+    });
+    const options = { platform: 'win32' as const, run: registry.run, statePath };
+    const applied = await applyUserProxyEnv('http://127.0.0.1:7890', options);
+    expect(applied.changed).toBe(false);
+    const cleared = await clearUserProxyEnv(options);
+    expect(cleared.changed).toBe(true);
+    expect(registry.values.HTTPS_PROXY).toBeUndefined();
+    expect(registry.values.NODE_USE_ENV_PROXY).toBeUndefined();
+  });
+
   it('force-clears leftover managed variables when the state file is gone', async () => {
     const registry = fakeRegistry({
       HTTPS_PROXY: 'http://127.0.0.1:7890',
