@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  ChartSpline,
   CheckCircle2,
   Copy,
   Layers3,
@@ -14,7 +15,6 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  UserPlus,
   Wifi,
   X
 } from 'lucide-react';
@@ -24,19 +24,23 @@ import type {
   AddResult,
   CodexCapabilities,
   DiagnosticsSummary,
+  MonitorStatus,
   NetworkHealthSnapshot,
   PageKey,
   ResumePoint,
   Settings,
+  SwitchProgressEvent,
   SwitchResult,
   TotpCodeResult,
   VaultSnapshot
 } from './types';
-import { accountName, cn, errorMessage, initials, planLabel, relativeTime } from './lib';
-import { Logo, Pill } from './components/Glass';
+import { accountName, cn, errorMessage, initials, planLabel } from './lib';
+import { Logo } from './components/Glass';
+import { countdownMs, refreshDueText } from './components/Live';
 import { AccountDrawer } from './components/AccountDrawer';
 import { AddAccountModal } from './components/AddAccountModal';
 import { OverviewPage } from './pages/Overview';
+import { FusionPage } from './pages/Fusion';
 import { AccountsPage } from './pages/Accounts';
 import { NetworkPage } from './pages/Network';
 import { DiagnosticsPage } from './pages/Diagnostics';
@@ -50,16 +54,18 @@ interface ToastItem {
   detail?: string;
 }
 
-const NAV: { key: PageKey; label: string; hint: string; icon: React.ReactNode }[] = [
-  { key: 'overview', label: '融合总览', hint: '账户、额度与链路', icon: <LayoutDashboard size={19} /> },
-  { key: 'accounts', label: '账户空间', hint: '隔离凭证与切换', icon: <Layers3 size={19} /> },
-  { key: 'network', label: '网络适配', hint: '代理与 durable WS', icon: <Activity size={19} /> },
-  { key: 'diagnostics', label: '诊断分析', hint: '报错归因与噪声', icon: <ScanSearch size={19} /> },
-  { key: 'settings', label: '系统设置', hint: '注入与行为策略', icon: <SlidersHorizontal size={19} /> }
+const NAV: { key: PageKey; label: string; icon: React.ReactNode }[] = [
+  { key: 'overview', label: '融合总览', icon: <LayoutDashboard size={18} /> },
+  { key: 'fusion', label: '融合分析', icon: <ChartSpline size={18} /> },
+  { key: 'accounts', label: '账户空间', icon: <Layers3 size={18} /> },
+  { key: 'network', label: '网络适配', icon: <Activity size={18} /> },
+  { key: 'diagnostics', label: '诊断分析', icon: <ScanSearch size={18} /> },
+  { key: 'settings', label: '系统设置', icon: <SlidersHorizontal size={18} /> }
 ];
 
 const PAGE_TITLE: Record<PageKey, string> = {
   overview: '融合总览',
+  fusion: '融合分析',
   accounts: '账户空间',
   network: '网络适配',
   diagnostics: '诊断分析',
@@ -96,6 +102,10 @@ export function App() {
   const [savingSettings, setSavingSettings] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [totp, setTotp] = useState<TotpCodeResult | null>(null);
+  const [monitor, setMonitor] = useState<MonitorStatus | null>(null);
+  const [switchProgress, setSwitchProgress] = useState<SwitchProgressEvent | null>(null);
+  const [switchStartedAt, setSwitchStartedAt] = useState<number | null>(null);
+  const [clock, setClock] = useState(() => Date.now());
   const toastId = useRef(0);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -146,6 +156,7 @@ export function App() {
         void loadCapabilities();
         void loadNetwork();
         void loadDiagnostics();
+        void tauri.monitorStatus().then((status) => !cancelled && setMonitor(status)).catch(() => undefined);
       } catch (err) {
         if (!cancelled) setBootError(errorMessage(err));
       }
@@ -155,11 +166,54 @@ export function App() {
     };
   }, [loadCapabilities, loadDiagnostics, loadNetwork]);
 
+  // Rust pushes every refresh through `vault://snapshot`; the 60s polling below
+  // is only a safety net for the best-effort network and diagnostics probes.
+  useEffect(() => {
+    const offs = [
+      tauri.onSnapshot((snap) => {
+        setSnapshot((prev) => (!prev || (snap.revision ?? 0) >= (prev.revision ?? 0) ? snap : prev));
+        setBootError(null);
+      }),
+      tauri.onMonitor((status) => setMonitor(status)),
+      tauri.onAutoSwitch((outcome) => {
+        if (outcome.switched) {
+          notify('info', '额度守护已自动切换', outcome.detail || `${outcome.fromName || '原账户'} → ${outcome.toName || '备用账户'}`);
+          void loadNetwork();
+          void loadDiagnostics();
+        } else if (outcome.reason === 'no-backup') {
+          notify('info', '额度偏低且没有备用账户', outcome.detail);
+        }
+      }),
+      tauri.onSwitchProgress((event) => setSwitchProgress(event)),
+      tauri.onNotify((note) => {
+        const tone = note.tone === 'success' ? 'success' : note.tone === 'error' ? 'error' : 'info';
+        notify(tone, note.title, note.detail);
+        if (note.tone === 'error' || note.tone === 'warn') void loadDiagnostics();
+      })
+    ];
+    return () => offs.forEach((off) => off());
+  }, [loadDiagnostics, loadNetwork, notify]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // The Rust monitor pushes status events; this low-frequency poll only covers
+  // a missed event (for example after the webview was suspended).
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      void tauri.monitorStatus().then(setMonitor).catch(() => undefined);
+    }, 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   useEffect(() => {
     const handler = () => {
       if (document.visibilityState === 'visible') {
         void loadNetwork();
         void loadDiagnostics();
+        void tauri.monitorStatus().then(setMonitor).catch(() => undefined);
       }
     };
     const timer = window.setInterval(handler, 60_000);
@@ -183,8 +237,17 @@ export function App() {
 
   const theme = resolveTheme(snapshot?.settings.theme);
 
+  const themeReady = useRef(false);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
+    if (!themeReady.current) {
+      themeReady.current = true;
+      return;
+    }
+    const root = document.documentElement;
+    root.classList.add('theme-fade');
+    const timer = window.setTimeout(() => root.classList.remove('theme-fade'), 420);
+    return () => window.clearTimeout(timer);
   }, [theme]);
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -208,6 +271,9 @@ export function App() {
       const result = await tauri.refreshAccounts();
       setSnapshot(result.snapshot);
       notify(result.failedCount > 0 ? 'info' : 'success', result.failedCount > 0 ? '刷新完成，部分账户需处理' : '额度已全部刷新', `成功 ${result.okCount} 个 · 失败 ${result.failedCount} 个`);
+      if (result.autoSwitch?.switched) {
+        notify('info', '额度守护已自动切换', result.autoSwitch.detail);
+      }
       void loadDiagnostics();
     } catch (err) {
       notify('error', '刷新失败', errorMessage(err));
@@ -238,8 +304,31 @@ export function App() {
   const switchAccount = async (id: string) => {
     if (!snapshot || id === snapshot.activeAccountId) return;
     setSwitchingId(id);
+    setSwitchProgress(null);
+    setSwitchStartedAt(Date.now());
     try {
-      const result = await tauri.switchAccount(id);
+      // Preflight refreshes the target and returns the snapshot the user confirms.
+      const pre = await tauri.preflightAccount(id);
+      setSnapshot(pre);
+      const target = pre.accounts.find((a) => a.id === id);
+      if (target?.status === 'reauth') {
+        throw new Error(target.statusMessage || '目标账户需要重新登录。');
+      }
+      const run = (snap: VaultSnapshot) => {
+        const latest = snap.accounts.find((a) => a.id === id);
+        return tauri.switchAccount(id, latest?.lastSyncedAt ?? '', snap.activeAccountId ?? null);
+      };
+      let result: SwitchResult;
+      try {
+        result = await run(pre);
+      } catch (err) {
+        // The live monitor may have refreshed the target between preflight and
+        // confirmation; refresh once and retry instead of failing the switch.
+        if (!/状态已更新|当前账户已变化/.test(errorMessage(err))) throw err;
+        const again = await tauri.preflightAccount(id);
+        setSnapshot(again);
+        result = await run(again);
+      }
       setSnapshot(result.snapshot);
       setSwitchResult(result);
       setSelectedId(null);
@@ -251,6 +340,8 @@ export function App() {
       void loadSnapshot().catch(() => undefined);
     } finally {
       setSwitchingId(null);
+      setSwitchProgress(null);
+      setSwitchStartedAt(null);
     }
   };
 
@@ -367,6 +458,22 @@ export function App() {
     }
   };
 
+  const syncLocalLogin = async (id: string) => {
+    try {
+      const result = await tauri.syncLogin(id);
+      if (!result) {
+        notify('info', '没有检测到新的本机登录', '请先在 Codex 中登录目标账户，再点击同步本机登录。');
+        return;
+      }
+      setSnapshot(result.snapshot);
+      notify('success', '已同步本机登录', '新的令牌与账户信息已写入保险库。');
+      void loadNetwork();
+      void loadDiagnostics();
+    } catch (err) {
+      notify('error', '同步本机登录失败', errorMessage(err));
+    }
+  };
+
   const fetchTotp = async (id: string) => {
     try {
       const code = await tauri.totpCode(id);
@@ -406,6 +513,7 @@ export function App() {
     if (page === 'network') void probeNetwork();
     else if (page === 'diagnostics') void refreshDiagnostics();
     else void refreshAll();
+    void tauri.monitorStatus().then(setMonitor).catch(() => undefined);
   };
 
   const windowAction = (action: 'minimize' | 'maximize' | 'close') => {
@@ -416,40 +524,10 @@ export function App() {
     else void win.close();
   };
 
-  const pulse = useMemo(() => {
-    const proxy = network?.probe.proxy;
-    const errors = diagnostics?.codexErrorCount ?? 0;
-    return [
-      {
-        key: 'account',
-        label: activeAccount ? accountName(activeAccount) : '未选择账户',
-        value: activeAccount ? planLabel(activeAccount.planType) : '等待导入',
-        tone: activeAccount ? 'ok' : 'warn',
-        page: 'accounts' as PageKey
-      },
-      {
-        key: 'proxy',
-        label: proxy?.configured ? proxy.url || '系统代理' : '代理未配置',
-        value: proxy?.listening ? '端口在线' : proxy?.configured ? '端口离线' : '直连探测',
-        tone: proxy?.listening ? 'ok' : proxy?.configured ? 'danger' : 'warn',
-        page: 'network' as PageKey
-      },
-      {
-        key: 'codex',
-        label: snapshot?.runtime?.codexProcessRunning ? 'Codex 运行中' : 'Codex 未运行',
-        value: capabilities?.envProxyRequired ? 'durable WS 注入' : '原生代理',
-        tone: snapshot?.runtime?.codexProcessRunning ? 'ok' : 'neutral',
-        page: 'network' as PageKey
-      },
-      {
-        key: 'diag',
-        label: `${errors} 条诊断错误`,
-        value: `${diagnostics?.codexNoiseCount ?? 0} 噪声已折叠`,
-        tone: errors > 0 ? 'warn' : 'ok',
-        page: 'diagnostics' as PageKey
-      }
-    ] as const;
-  }, [activeAccount, capabilities, diagnostics, network, snapshot]);
+  const activeLane = monitor?.accounts.find((a) => a.id === monitor.activeAccountId) || null;
+  const laneRemaining = activeLane?.nextRefreshAt ? countdownMs(activeLane.nextRefreshAt, clock) : Number.NaN;
+  const laneIntervalMs = Math.max(1, activeLane?.intervalSecs ?? monitor?.liveIntervalSecs ?? 60) * 1000;
+  const lanePercent = Number.isFinite(laneRemaining) ? Math.max(0, Math.min(100, (laneRemaining / laneIntervalMs) * 100)) : 0;
 
   if (bootError) {
     return (
@@ -503,7 +581,27 @@ export function App() {
             <span className={cn('live-dot', snapshot.runtime?.codexProcessRunning ? 'is-on' : '')} />
             {snapshot.runtime?.codexProcessRunning ? 'Codex 正在运行' : 'Codex 未运行'}
           </div>
-          <span className="titlebar__version">RUST CORE · v{snapshot.meta.appVersion}</span>
+          {monitor ? (
+            <div className={cn('titlebar__telemetry', monitor.running && 'is-busy', !monitor.enabled && 'is-off')} title="下次额度刷新">
+              <span className="titlebar__telemetry-text">
+                <strong>{monitor.running ? '正在同步' : monitor.enabled ? '实时额度' : '监测暂停'}</strong>
+                <small className="mono">
+                  {monitor.running
+                    ? '正在拉取…'
+                    : activeLane?.nextRefreshAt
+                      ? refreshDueText(activeLane.nextRefreshAt, clock)
+                      : activeLane?.live
+                        ? `${monitor.liveIntervalSecs}s 快车道`
+                        : monitor.intervalSecs
+                          ? `每 ${Math.round(monitor.intervalSecs / 60)} 分钟`
+                          : '手动'}
+                </small>
+              </span>
+              <span className="titlebar__pulse" aria-hidden="true">
+                <i style={{ width: `${lanePercent}%` }} />
+              </span>
+            </div>
+          ) : null}
         </div>
         <div className="titlebar__actions">
           <button type="button" className="title-btn title-btn--refresh" onClick={refreshCurrentPage} title="刷新当前页面">
@@ -517,27 +615,6 @@ export function App() {
         </div>
       </header>
 
-      <div className="pulse-strip">
-        {pulse.map((item) => (
-          <button key={item.key} type="button" className="pulse-cell" onClick={() => setPage(item.page)}>
-            <span className={cn('pulse-cell__dot', `pulse-cell__dot--${item.tone}`)} />
-            <span className="pulse-cell__text">
-              <strong>{item.label}</strong>
-              <small>{item.value}</small>
-            </span>
-          </button>
-        ))}
-        <div className="pulse-strip__spacer" />
-        <div className="pulse-strip__quick">
-          <button type="button" className="btn btn--glass btn--sm" onClick={() => setAddOpen(true)}>
-            <UserPlus size={14} /> 添加账户
-          </button>
-          <button type="button" className="btn btn--primary btn--sm" onClick={repairCodex} disabled={repairing}>
-            <ShieldCheck size={14} /> {repairing ? '修复中…' : '修复 Codex 链路'}
-          </button>
-        </div>
-      </div>
-
       <div className="shell">
         <aside className="side-rail glass-card">
           <nav className="nav" aria-label="主导航">
@@ -546,9 +623,7 @@ export function App() {
                 <span className="nav-item__icon">{item.icon}</span>
                 <span className="nav-item__text">
                   <strong>{item.label}</strong>
-                  <small>{item.hint}</small>
                 </span>
-                {page === item.key ? <span className="nav-item__glow" /> : null}
               </button>
             ))}
           </nav>
@@ -583,6 +658,8 @@ export function App() {
               capabilities={capabilities}
               network={network}
               diagnostics={diagnostics}
+              monitor={monitor}
+              clock={clock}
               refreshingAll={refreshingAll}
               repairing={repairing}
               opening={opening}
@@ -593,12 +670,16 @@ export function App() {
               onProbe={probeNetwork}
               onNavigate={(p) => setPage(p)}
               onSelectAccount={(id) => setSelectedId(id)}
+              onSwitchAccount={(id) => void switchAccount(id)}
               onResume={(point, action) => void resumeAction(point, action)}
             />
           )}
+          {page === 'fusion' && <FusionPage snapshot={snapshot} monitor={monitor} clock={clock} />}
           {page === 'accounts' && (
             <AccountsPage
               snapshot={snapshot}
+              monitor={monitor}
+              clock={clock}
               refreshingIds={refreshingIds}
               refreshingAll={refreshingAll}
               switchingId={switchingId}
@@ -638,6 +719,8 @@ export function App() {
           {page === 'settings' && (
             <SettingsPage
               snapshot={snapshot}
+              monitor={monitor}
+              clock={clock}
               saving={savingSettings}
               onUpdate={(patch) => void updateSettings(patch)}
               onOpenDataDir={() => void tauri.openDataDir().catch((err) => notify('error', '打开失败', errorMessage(err)))}
@@ -666,7 +749,53 @@ export function App() {
         }}
         onRemove={() => drawerAccount && void removeAccount(drawerAccount.id)}
         onTotp={() => drawerAccount && void fetchTotp(drawerAccount.id)}
+        onSyncLogin={() => drawerAccount && void syncLocalLogin(drawerAccount.id)}
       />
+
+      {switchingId && !switchResult ? (() => {
+        const liveStages = switchProgress?.stages ?? [];
+        const finished = liveStages.filter((stage) => stage.status === 'done' || stage.status === 'skipped').length;
+        const progress = liveStages.length ? Math.round((finished / liveStages.length) * 100) : 0;
+        const elapsed = switchStartedAt ? Math.max(0, Math.floor((clock - switchStartedAt) / 1000)) : 0;
+        return (
+        <div className="modal-layer" role="presentation">
+          <div className="modal glass-card modal--lg switch-live-modal" role="dialog" aria-modal="true" aria-label="正在切换账户">
+            <div className="modal__head">
+              <div>
+                <span className="eyebrow">LIVE ACCOUNT SWITCH</span>
+                <h2>正在切换到 {switchProgress?.accountName || snapshot.accounts.find((a) => a.id === switchingId)?.name || '目标账户'}</h2>
+                <p>预检已完成，正在关闭 Codex、原子替换 auth.json 并恢复续接点。</p>
+              </div>
+              <div className="switch-live-modal__status">
+                <span className="switch-live-modal__elapsed mono">已用时 {elapsed}s</span>
+                <span className="switch-live-modal__spinner" aria-hidden="true" />
+              </div>
+            </div>
+            <div className="modal__body">
+              <div className="switch-live-progress" aria-hidden="true">
+                <i style={{ width: `${progress}%` }} />
+                <span className="mono">{progress}%</span>
+              </div>
+              <div className="switch-stages">
+                {(switchProgress?.stages || []).map((stage, index) => (
+                  <div key={stage.key} className={cn('switch-stage', `is-${stage.status}`)}>
+                    <span className="switch-stage__index mono">{String(index + 1).padStart(2, '0')}</span>
+                    <span className="switch-stage__mark">
+                      {stage.status === 'done' ? <CheckCircle2 size={16} /> : stage.status === 'running' ? <RefreshCw size={15} className="spin" /> : <Minus size={16} />}
+                    </span>
+                    <div>
+                      <strong>{stage.label}</strong>
+                      <small>{stage.detail || stage.status}</small>
+                    </div>
+                  </div>
+                ))}
+                {!switchProgress ? <div className="switch-live-modal__hint"><RefreshCw size={14} className="spin" /> 正在预检目标账户额度…</div> : null}
+              </div>
+            </div>
+          </div>
+        </div>
+        );
+      })() : null}
 
       {switchResult ? (
         <div className="modal-layer" role="presentation">

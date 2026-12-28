@@ -286,6 +286,8 @@ pub struct Settings {
     pub auto_switch_on_low_quota: bool,
     #[serde(default = "default_auto_switch")]
     pub auto_switch_threshold: f64,
+    #[serde(default = "default_live_refresh")]
+    pub live_refresh_secs: u32,
     #[serde(default = "default_true")]
     pub auto_renew_tokens: bool,
     #[serde(default = "default_true")]
@@ -312,8 +314,11 @@ fn default_low_quota() -> f64 {
 fn default_auto_switch() -> f64 {
     15.0
 }
+fn default_live_refresh() -> u32 {
+    60
+}
 fn default_theme() -> String {
-    "system".into()
+    "light".into()
 }
 
 impl Default for Settings {
@@ -326,12 +331,13 @@ impl Default for Settings {
             low_quota_threshold: 20.0,
             auto_switch_on_low_quota: false,
             auto_switch_threshold: 15.0,
+            live_refresh_secs: 60,
             auto_renew_tokens: true,
             auto_check_subscription: true,
             auto_repair_codex_network: true,
             auto_restart_proxy: true,
             codex_global_proxy_env: true,
-            theme: "system".into(),
+            theme: "light".into(),
         }
     }
 }
@@ -474,6 +480,8 @@ pub struct RuntimeDetection {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSnapshot {
+    #[serde(default)]
+    pub revision: u64,
     pub accounts: Vec<AccountView>,
     pub settings: Settings,
     pub meta: VaultMeta,
@@ -579,6 +587,320 @@ pub struct AutoSwitchOutcome {
     pub to_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorAccountStatus {
+    pub id: String,
+    pub name: String,
+    pub live: bool,
+    pub in_flight: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_refresh_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaHistoryPoint {
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct QuotaHistory {
+    pub account_id: String,
+    pub points: Vec<QuotaHistoryPoint>,
+    pub fetched_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionTotals {
+    pub tokens: u64,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub cache_hit_rate: f64,
+    pub sessions: u32,
+    pub active_accounts: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionBucket {
+    pub start: String,
+    pub input: u64,
+    pub cached: u64,
+    pub output: u64,
+    pub reasoning: u64,
+    pub total: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_used: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionAccount {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
+    pub tokens: u64,
+    pub sessions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_active_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_fetched_at: Option<String>,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionShare {
+    pub key: String,
+    pub label: String,
+    pub tokens: u64,
+    pub share: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionSession {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    pub tokens_used: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    pub archived: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionQuotaSample {
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionBurn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_per_hour: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quota_percent_per_hour: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_remaining: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes_to_exhaustion: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub projected_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sample_at: Option<String>,
+    #[serde(default)]
+    pub samples: Vec<FusionQuotaSample>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexConfigProfile {
+    pub present: bool,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_verbosity: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub originator: Option<String>,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+    pub plugin_count: u32,
+    pub marketplace_count: u32,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionSources {
+    pub threads_db: bool,
+    pub rollout_files: u32,
+    pub usage_events: u32,
+    pub quota_snapshots: u32,
+    pub truncated_files: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_rollout_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionCalibration {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens_per_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimated_tokens_remaining: Option<f64>,
+    pub samples: u32,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionInsight {
+    pub key: String,
+    /// info | warn | danger
+    pub severity: String,
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionOverview {
+    pub range_hours: u32,
+    pub generated_at: String,
+    pub totals: FusionTotals,
+    pub timeline: Vec<FusionBucket>,
+    pub accounts: Vec<FusionAccount>,
+    pub models: Vec<FusionShare>,
+    pub projects: Vec<FusionShare>,
+    pub sessions: Vec<FusionSession>,
+    pub burn: FusionBurn,
+    #[serde(default)]
+    pub calibration: FusionCalibration,
+    #[serde(default)]
+    pub insights: Vec<FusionInsight>,
+    pub config: CodexConfigProfile,
+    pub sources: FusionSources,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionQuotaUpdate {
+    pub account_id: String,
+    pub account_name: String,
+    pub at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub primary_used: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondary_used: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppNotification {
+    /// info | success | warn | error
+    pub tone: String,
+    pub title: String,
+    pub detail: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FusionQuotaSync {
+    pub checked_at: String,
+    pub scanned: u32,
+    pub snapshots: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_sample_at: Option<String>,
+    pub updated: Vec<FusionQuotaUpdate>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub codex_running: bool,
+    pub active_account_id: Option<String>,
+    pub live_interval_secs: u32,
+    pub interval_secs: u32,
+    pub tick_count: u64,
+    pub revision: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_tick_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_refresh_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_refresh_duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_durations_ms: Vec<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_activity_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub accounts: Vec<MonitorAccountStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -758,6 +1080,17 @@ pub struct BackupImportResult {
 pub struct BackupExportResult {
     pub file_name: String,
     pub count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupSnapshotInfo {
+    pub name: String,
+    pub path: String,
+    pub created_at: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

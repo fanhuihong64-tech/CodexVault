@@ -3,20 +3,32 @@
 ![CodexVault 标志](resources/logo.svg)
 
 本地优先的 Codex 多账户凭证、额度与账号切换工具。  
-**版本 2.0.0 Fusion（Tauri 2 + Rust）· 开发者 Zaaaki**  
-**Windows x64 已构建｜Rust 统一内核 + 流体玻璃一体化工作台｜兼容 v1 保险库**
+**版本 2.1.0 Fusion（Tauri 2 + Rust）· 开发者 Zaaaki**  
+**Windows x64 已构建｜Rust 统一内核 + 桌面一体化工作台｜兼容 v1 保险库**
 
 源码仓库：[github.com/fanhuihong64-tech/CodexVault](https://github.com/fanhuihong64-tech/CodexVault) · [MIT License](LICENSE)
 
-## v2.0.0 Fusion：Rust 内核 + 流体玻璃一体化工作台
+## v2.1.0 Paper：纸面工作台
+
+- **纸面设计系统**：默认主题改为浅色「纸面」——暖灰画布、白色面板、细线分隔、墨色文字与单一青绿强调色，去掉渐变、发光与玻璃模糊；深色主题改为同结构的「纸面·夜」。
+- **总览页重构**：页头 + 当前账户与双额度条 + 全部账户表格 + 额度走势与运行状态双栏 + 数据来源行；账户表直接显示 5 小时/每周额度、状态、下次刷新与详情/切换操作。
+- **全站统一**：融合分析、账户空间、网络适配、诊断分析、系统设置改用同一套按钮、标签、输入框、开关与图表配色；标题栏倒计时改为单行文字 + 细进度线。
+- **运行与构建**：安装器 `dist/CodexVault-Tauri-Setup-2.1.0-x64-20261228.exe`、便携版 `dist/CodexVault-Tauri-Portable-2.1.0-x64-20261228.exe`，校验和见 `dist/CodexVault-Tauri-2.1.0-20261228-SHA256SUMS.txt`。
+- **版本**：2.0.0 → 2.1.0。
+
+## v2.0.0 Fusion：Rust 内核 + 桌面一体化工作台
 
 - **融合式架构**：Electron 主进程迁移为 Tauri 2 + 100% Rust 命令层，统一承载凭证保险库、Codex auth.json 切换、额度刷新、进程控制、系统代理探测与用户级环境同步；前端以独立 `ui/` React 19 应用运行在 WebView2 中，与旧 `vault.json` / 隔离空间数据完全兼容。
-- **流体玻璃光影追踪**：全屏流体光晕随指针缓慢视差漂移，所有玻璃卡片实时追踪指针位置生成镜面高光，交互卡片带轻微 3D 透视；支持「深邃流体 / 晨雾气膜 / 跟随系统」三套主题。
-- **一体化工作台**：顶部融合脉冲条贯穿账户、代理、Codex 进程与诊断；融合总览、账户空间、网络适配、诊断分析、系统设置五个页面共享同一套状态与快捷操作，不再在多个工具间切换。
+- **安静的桌面工作台**：去掉渐变、发光、3D 倾斜、玻璃模糊与圆环仪表，统一为不透明面板、低圆角与细边框；总览页采用「当前账户 + 额度」焦点面板、额度走势、右侧状态轨与底部全部账户表格的工作站布局，倒计时改用线性进度条；侧栏导航 + 单行标题栏 + 页面内容区构成固定骨架，在 1120px 窗口宽度下保持两列；支持「深色 / 浅色 / 跟随系统」三套主题。
+- **一体化工作台**：融合总览、融合分析、账户空间、网络适配、诊断分析、系统设置六个页面共享同一套状态与快捷操作，不再在多个工具间切换。
+- **实时额度监测与事件推送**：Rust 维护调度器以 1 秒心跳运行；Codex 运行期间当前账户走 `liveRefreshSecs` 快车道（默认 60 秒，可设 30s / 1m / 2m / 5m 或关闭），其余账户按常规间隔刷新，失败自动指数退避；同时监听 Codex 日志活跃度，会话进行中按 25 秒去抖节奏即时刷新额度。刷新、令牌续期与自动切换通过 `vault://snapshot` / `vault://monitor` / `vault://auto-switch` / `vault://switch-progress` 推送到 WebView，标题栏遥测环、总览实时监测面板与账户卡片同步显示下次刷新倒计时、刷新耗时与额度 +/- 变化，并基于本地 `logs/quota-history.jsonl` 绘制额度走势、采样时间轴与额度守护建议；用额度快照与 Token 事件校准「每 1% 额度约等于多少 Token」，校准耗尽预测；汇总额度偏低、消耗激增、缓存命中下降、重连与即将耗尽等洞察；解析缓存持久化到 `logs/fusion-cache.json`，重启只重读变化的 rollout；切换账户前先做额度预检并携带 `checkedAt` / `fromId` 乐观校验，状态过期会自动重试一次。
 - **Codex 深度适配**：扫描 Store 版 `app.asar` 的 `NODE_USE_ENV_PROXY` 门控与 `codex.exe` 的原生代理能力，恢复 `HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY=1` 注入；通过 `chatgpt-desktop.exe` 应用执行别名启动，既继承代理环境又保留 MSIX 包身份；自动同步用户级代理环境。
+- **加密备份与切换前安全网**：设置页支持导出/恢复与 v1 兼容的 `.cvault` 加密备份（scrypt + AES-256-GCM，密码至少 8 位，成功后可用本机安全存储记住密码）；恢复时按账户标识合并，保留本机标签/备注与已保存的登录/2FA 材料，新账户自动分配独立隔离空间。每次切换账户前自动写入一份 DPAPI 加密的本机快照（保留最近 10 份），可在设置页一键恢复。刷新流程同时缓存「重置额度」与订阅状态。
+- **系统集成与网络守护**：单实例互斥锁（重复启动会唤起已有窗口，避免两个进程争抢 `auth.json`）；系统托盘（左键显示主窗口、菜单可退出，关闭窗口时按「关闭到托盘」设置隐藏）；开机启动写入用户级 `Run` 项并以 `--autostart` 静默启动；低额度或需重新登录时在工作台顶部提醒（同一账户 30 分钟冷却）；网络守护每 30 秒探测一次，代理正常但 Codex 连续两次处于重连状态时自动带代理环境重启 Codex，代理端口消失时按记录的命令行重新启动代理程序（均有冷却与次数上限，不会结束其他进程）。
+- **Codex 原生数据融合**：只读解析 `~/.codex/sessions/**/rollout-*.jsonl` 与 `state_5.sqlite`，把 Codex 每回合写入的 `rate_limits` 快照直接融合进保险库额度（不必等待 API 轮询），并按 `creator_account_id` 归因 Token 消耗；新增「融合分析」页展示 Token/缓存命中、账户/模型/项目分布、最近会话、Codex 配置画像与额度耗尽预测。当 Codex 自行轮换 `auth.json` 时，保险库会自动回写新令牌，避免切换账户时重放已失效的刷新令牌。
 - **代理链路修复**：Windows 以系统代理注册表为唯一事实来源，避免 CodexVault 自己写入的用户级变量反向遮蔽系统代理变化；`user-proxy-env.json` 管理记录在注册表已匹配时也会补写，清理流程不再删除仍在使用的代理状态文件。
 - **诊断与网络探测**：Rust 侧读取 `%LOCALAPPDATA%\Codex\Logs` 与 `~/.codex/logs_2.sqlite`，聚合错误、折叠 WARN/UI 噪声，区分本地注入失败与上游波动；分层探测系统代理、DNS、经代理后端与 durable WebSocket 重连状态。
-- **运行与构建**：`npm run ui:dev`（浏览器预览）、`npm run ui:build`（仅构建前端）、`npm run tauri:dev`（Tauri 开发）、`npm run tauri:build`（NSIS 安装器）。Tauri 产物位于 `src-tauri/target/release/`，当前已复制为 `dist/CodexVault-Tauri-Setup-2.0.0-x64.exe`。
+- **运行与构建**：`npm run ui:dev`（浏览器预览）、`npm run ui:build`（仅构建前端）、`npm run tauri:dev`（Tauri 开发）、`npm run tauri:build`（NSIS 安装器）。Tauri 产物位于 `src-tauri/target/release/`，安装器复制为 `dist/CodexVault-Tauri-Setup-2.0.0-x64-20261227.exe`。
 
 ## v1.6.3 更新：durable WebSocket 代理修复与 Codex 深度适配
 
@@ -404,6 +416,7 @@ src/renderer/src/
 
 ## 已知限制
 
+- v2.0.0（Tauri/Rust）暂不包含内嵌 OAuth 自动重登与蓝奏云同步：账户失效时会在工作台提醒，可在 Codex 内重新登录后，用账户详情中的「同步本机登录」把新令牌回写保险库。本地加密备份 `.cvault` 与 v1 兼容；v1 对备份密码做 NFKC 归一化，非 ASCII 密码建议在 v2 中重新设置。
 - 未使用真实 ChatGPT 账户进行公网联调；账号登录流程使用本地 mock 登录页完成端到端验证。真实 `auth.openai.com` 登录页的字段结构、人机验证与授权同意页可能随 OpenAI 更新：登录窗口会检测并在需要时提示手动完成，回调捕获与令牌交换仍会自动继续。
 - 未集成 2fa.fun 等第三方在线验证器；2FA 密钥只保存在本机加密凭证中，验证码由本地 TOTP 实现生成。
 - 本地登录回调固定使用 `http://localhost:1455/auth/callback`；端口被占用时会拒绝登录并提示关闭正在进行的 Codex 登录。

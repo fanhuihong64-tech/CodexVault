@@ -178,26 +178,29 @@ pub fn random_suffix(len: usize) -> String {
 }
 
 pub fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file_name = path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file".into());
-    let tmp = path.with_file_name(format!("{}.{}.{}.tmp", file_name, std::process::id(), random_suffix(8)));
-    fs::write(&tmp, data)?;
-    match fs::rename(&tmp, path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = fs::remove_file(path);
-            let res = fs::rename(&tmp, path);
-            if res.is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-            res
-        }
+    let tmp = path.with_file_name(format!(".{}.tmp", Uuid::new_v4()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
+    let mut file = options.open(&tmp)?;
+    let written = file.write_all(data).and_then(|_| file.sync_all());
+    drop(file);
+    // rename replaces an existing file on Windows too. Never unlink the live
+    // file to retry a failed replacement (e.g. sharing violation or disk full).
+    let result = written.and_then(|_| fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn read_json_file(path: &Path) -> Option<serde_json::Value> {

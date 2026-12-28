@@ -150,6 +150,9 @@ fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
         .args(["/FO", "CSV", "/NH"])
         .output()
         .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("系统未能列出进程，已暂停操作。".into());
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut list = Vec::new();
     for line in stdout.lines() {
@@ -172,6 +175,9 @@ fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
 #[cfg(not(windows))]
 fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
     let out = hidden_command("ps").args(["-axo", "pid=,comm="]).output().map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err("系统未能列出进程，已暂停操作。".into());
+    }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut list = Vec::new();
     for line in stdout.lines() {
@@ -197,18 +203,14 @@ fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
 }
 
 pub fn detect_codex_processes() -> ProcessDetection {
-    let list = match tasklist_processes() {
-        Ok(l) => l,
-        Err(_) => {
-            return ProcessDetection {
-                running: false,
-                names: Vec::new(),
-                processes: Vec::new(),
-                main_running: false,
-                helpers: Vec::new(),
-            }
-        }
-    };
+    detect_codex_processes_checked().unwrap_or_default()
+}
+
+pub(crate) fn detect_codex_processes_checked() -> Result<ProcessDetection, String> {
+    let list = tasklist_processes()?;
+    if list.is_empty() {
+        return Err("无法确认 Codex 运行状态，已暂停操作。".into());
+    }
     let mut names: HashSet<String> = HashSet::new();
     let mut processes: Vec<DetectedProcess> = Vec::new();
     for (name, pid) in list {
@@ -234,13 +236,13 @@ pub fn detect_codex_processes() -> ProcessDetection {
         .collect();
     helper_set.sort();
     helper_set.dedup();
-    ProcessDetection {
+    Ok(ProcessDetection {
         running: !processes.is_empty(),
         names: sorted_names,
         processes,
         main_running,
         helpers: helper_set,
-    }
+    })
 }
 
 #[derive(Debug, Deserialize)]

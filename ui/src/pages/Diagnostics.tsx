@@ -176,7 +176,7 @@ export function DiagnosticsPage({ diagnostics, snapshot, refreshing, clearing, o
           <div className="panel__head">
             <div>
               <span className="eyebrow">CODEX ENVIRONMENT</span>
-              <h3>环境与日志来源</h3>
+              <h3><Database size={16} /> 环境与日志来源</h3>
             </div>
             <Pill tone={diagnostics?.codexLogAvailable ? 'ok' : 'warn'} dot>
               {diagnostics?.codexLogAvailable ? '日志可用' : '等待日志'}
@@ -226,7 +226,7 @@ export function DiagnosticsPage({ diagnostics, snapshot, refreshing, clearing, o
           <div className="panel__head">
             <div>
               <span className="eyebrow">RECONNECT TIMELINE</span>
-              <h3>远程连接状态</h3>
+              <h3><WifiOff size={16} /> 远程连接状态</h3>
             </div>
             <Pill tone={reconnect?.active ? 'danger' : 'ok'} dot>
               {reconnect?.active ? '仍在重连' : reconnect?.count ? '已恢复' : '稳定'}
@@ -273,7 +273,7 @@ export function DiagnosticsPage({ diagnostics, snapshot, refreshing, clearing, o
           <div className="panel__head">
             <div>
               <span className="eyebrow">ERROR GROUPS</span>
-              <h3>报错归因</h3>
+              <h3><Bug size={16} /> 报错归因</h3>
             </div>
             <Pill tone={errorCount > 0 ? 'warn' : 'ok'}>{realErrors.length} 组 · {errorCount} 次</Pill>
           </div>
@@ -288,7 +288,7 @@ export function DiagnosticsPage({ diagnostics, snapshot, refreshing, clearing, o
           <div className="panel__head">
             <div>
               <span className="eyebrow">FILTERED SIGNALS</span>
-              <h3>噪声与 WARN</h3>
+              <h3><CircleDot size={16} /> 噪声与 WARN</h3>
             </div>
             <button type="button" className="text-link" onClick={() => setShowNoise((v) => !v)}>
               {showNoise ? '收起' : '展开'} <Pill tone="neutral">{noiseCount}</Pill>

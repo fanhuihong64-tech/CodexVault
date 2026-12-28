@@ -1,10 +1,11 @@
 use crate::credential::decrypt_secret_payload;
 use crate::dpapi;
 use crate::model::*;
-use crate::util::{atomic_write, now_iso, random_suffix, str_field};
-use serde_json::{json, Map, Value};
+use crate::util::{atomic_write, now_iso, random_suffix};
+use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 pub struct VaultStore {
@@ -18,6 +19,68 @@ pub struct VaultStore {
     pub load_warning: Option<String>,
 }
 
+// Build the next v1 image without changing the live store or cloning all ciphertexts.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VaultFile<'a> {
+    version: u8,
+    accounts: Vec<&'a StoredAccount>,
+    settings: &'a Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_account_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume_point: Option<&'a ResumePoint>,
+}
+
+// Keep the previous file in the same directory until vault.json commits. A
+// rollback then needs just a rename, even if a write failed for lack of space.
+struct SpaceBackup {
+    path: PathBuf,
+    previous: Option<PathBuf>,
+}
+
+impl SpaceBackup {
+    fn replace(path: PathBuf, data: &[u8]) -> io::Result<Self> {
+        let previous = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let backup = path.with_file_name(format!(".{}.{}.bak", name, crate::util::new_uuid()));
+                if fs::hard_link(&path, &backup).is_err() {
+                    // Some volumes do not support hard links.
+                    atomic_write(&backup, &fs::read(&path)?)?;
+                }
+                Some(backup)
+            }
+            Ok(_) => return Err(io::Error::new(ErrorKind::InvalidInput, "账户空间文件无效。")),
+            Err(e) if e.kind() == ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let saved = Self { path, previous };
+        if let Err(e) = atomic_write(&saved.path, data) {
+            saved.discard();
+            return Err(e);
+        }
+        Ok(saved)
+    }
+
+    fn discard(self) {
+        if let Some(previous) = self.previous {
+            let _ = fs::remove_file(previous);
+        }
+    }
+
+    fn restore(self) -> io::Result<()> {
+        match self.previous {
+            Some(previous) => fs::rename(previous, self.path),
+            None => fs::remove_file(self.path),
+        }
+    }
+}
+
+fn valid_space_id(id: &str) -> bool {
+    !id.is_empty() && id == id.trim() && !id.ends_with('.') && !id.contains(['/', '\\', ':', '\0'])
+}
+
 fn valid_source(s: &str) -> bool {
     matches!(s, "local" | "manual" | "file" | "login")
 }
@@ -27,7 +90,7 @@ fn valid_status(s: &str) -> bool {
 }
 
 fn valid_status_code(s: &str) -> bool {
-    matches!(s, "auth" | "network" | "unsupported" | "unknown")
+    matches!(s, "auth" | "network" | "rate_limit" | "server" | "permission" | "unknown" | "unsupported")
 }
 
 fn opt_nonempty_str(raw: &Value, key: &str) -> Option<String> {
@@ -49,60 +112,52 @@ impl VaultStore {
     }
 
     pub fn load(&mut self) {
-        self.load_warning = None;
-        let text = match fs::read_to_string(&self.file_path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.accounts.clear();
-                self.settings = Settings::default();
-                self.active_account_id = None;
-                self.resume_point = None;
-                return;
-            }
-            Err(_) => String::new(),
-        };
-        let parsed = serde_json::from_str::<Value>(&text).ok().and_then(|v| Self::normalize_vault(&v).ok());
-        match parsed {
-            Some(data) => {
+        // Do not publish a partial load, or let a later background save replace
+        // the original file with defaults. Only a successful reload unlocks it.
+        match self.read_vault() {
+            Ok(data) => {
                 self.accounts = data.accounts;
                 self.settings = data.settings;
                 self.active_account_id = data.active_account_id;
                 self.resume_point = data.resume_point;
+                self.load_warning = None;
             }
-            None => {
-                let backup = self.file_path.with_file_name(format!(
-                    "vault.json.corrupt-{}.bak",
-                    crate::util::now_ms()
-                ));
-                match fs::copy(&self.file_path, &backup) {
-                    Ok(_) => {
-                        self.load_warning = Some(format!(
-                            "本机数据文件损坏，已备份为 {}，并启用新的空保险库。",
-                            backup.display()
-                        ));
-                    }
-                    Err(_) => {
-                        self.load_warning = Some("本机数据文件损坏，且备份失败；已启用新的空保险库。".into());
-                    }
-                }
-                self.accounts.clear();
-                self.settings = Settings::default();
-                self.active_account_id = None;
-                self.resume_point = None;
-            }
+            Err(e) => self.load_warning = Some(format!("{} 保险库已设为只读，请修复后重新加载。", e)),
         }
-        self.rehydrate_spaces();
     }
 
-    fn new_space_id(&self) -> String {
-        let used: HashSet<String> = self.accounts.iter().map(|a| a.space_id.clone()).filter(|s| !s.is_empty()).collect();
-        for _ in 0..20 {
-            let candidate = format!("SP-{}", random_suffix(4).to_uppercase());
-            if !used.contains(&candidate) {
-                return candidate;
+    fn read_vault(&self) -> Result<VaultData, String> {
+        let bytes = match fs::read(&self.file_path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(VaultData::default()),
+            Err(e) => return Err(format!("读取保险库失败：{}", e)),
+        };
+        let mut data = serde_json::from_slice::<Value>(&bytes)
+            .map_err(|e| e.to_string())
+            .and_then(|v| Self::normalize_vault(&v))
+            .map_err(|_| {
+                let backup = self.file_path.with_file_name(format!(
+                    "vault.json.corrupt-{}-{}.bak", crate::util::now_ms(), random_suffix(8)
+                ));
+                match atomic_write(&backup, &bytes) {
+                    Ok(()) => format!("本机数据文件损坏或格式不受支持，已备份为 {}。", backup.display()),
+                    Err(_) => "本机数据文件损坏或格式不受支持，且备份失败。".into(),
+                }
+            })?;
+        self.rehydrate_spaces(&mut data.accounts)
+            .map_err(|e| format!("加载账户空间失败：{}", e))?;
+        Ok(data)
+    }
+
+    fn new_space_id(&self, used: &HashSet<String>) -> Result<String, String> {
+        for attempt in 0..32 {
+            let len = if attempt < 20 { 4 } else { 8 };
+            let candidate = format!("SP-{}", random_suffix(len).to_uppercase());
+            if !used.contains(&candidate) && !self.spaces_dir.join(&candidate).try_exists().map_err(|e| e.to_string())? {
+                return Ok(candidate);
             }
         }
-        format!("SP-{}", random_suffix(8).to_uppercase())
+        Err("无法分配独立账户空间。".into())
     }
 
     fn credential_path(&self, space_id: &str) -> PathBuf {
@@ -113,36 +168,32 @@ impl VaultStore {
         self.spaces_dir.join(space_id).join("space.json")
     }
 
-    fn rehydrate_spaces(&mut self) {
-        let mut accounts = std::mem::take(&mut self.accounts);
-        for account in accounts.iter_mut() {
+    fn rehydrate_spaces(&self, accounts: &mut [StoredAccount]) -> Result<(), String> {
+        let mut used: HashSet<_> = accounts.iter().map(|a| a.space_id.to_ascii_uppercase()).collect();
+        for account in accounts {
             if account.space_id.is_empty() {
-                account.space_id = format!("SP-{}", random_suffix(4).to_uppercase());
+                account.space_id = self.new_space_id(&used)?;
+                used.insert(account.space_id.clone());
             }
-            let mut credential = fs::read_to_string(self.credential_path(&account.space_id))
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            if credential.is_none() {
-                if let Some(legacy) = account.secret_cipher.clone().filter(|s| !s.is_empty()) {
-                    credential = Some(legacy.clone());
-                    let _ = self.write_credential(&account.space_id, &legacy);
-                }
+            let path = self.credential_path(&account.space_id);
+            let cipher = match fs::read_to_string(&path) {
+                Ok(text) => text.trim().to_owned(),
+                Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e.to_string()),
+            };
+            if let Some(legacy) = account.secret_cipher.as_deref().filter(|_| cipher.is_empty()) {
+                // The next v1 save omits inline ciphertext. It is only safe to
+                // enable writes after its per-space copy is durable.
+                atomic_write(&path, legacy.as_bytes()).map_err(|e| e.to_string())?;
+            } else {
+                account.secret_cipher = Some(cipher);
             }
-            account.secret_cipher = Some(credential.unwrap_or_default());
-            let _ = self.write_space_meta(account);
-        }
-        self.accounts = accounts;
-        if let Some(active) = &self.active_account_id {
-            if !self.accounts.iter().any(|a| &a.id == active) {
-                self.active_account_id = None;
-            }
-        }
-        if let Some(rp) = &self.resume_point {
-            if !self.accounts.iter().any(|a| a.id == rp.to_account_id) {
-                self.resume_point = None;
+            let meta = self.space_meta_path(&account.space_id);
+            if !meta.try_exists().map_err(|e| e.to_string())? {
+                atomic_write(&meta, &Self::space_meta(account)?).map_err(|e| e.to_string())?;
             }
         }
+        Ok(())
     }
 
     fn normalize_vault(value: &Value) -> Result<VaultData, String> {
@@ -153,35 +204,25 @@ impl VaultStore {
         let raw_accounts = obj.get("accounts").and_then(|v| v.as_array()).ok_or("Unsupported vault format")?;
         let now = now_iso();
         let mut accounts: Vec<StoredAccount> = Vec::new();
-        let mut seen_spaces: HashSet<String> = HashSet::new();
+        let mut seen_ids = HashSet::new();
+        let mut seen_spaces = HashSet::new();
         for raw in raw_accounts {
-            let raw_obj = match raw.as_object() {
-                Some(o) => o,
-                None => continue,
-            };
-            let id = match raw_obj.get("id").and_then(|v| v.as_str()) {
-                Some(s) if !s.is_empty() => s.to_string(),
-                _ => continue,
-            };
-            let raw_cipher = raw_obj.get("secretCipher").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let raw_space = raw_obj
-                .get("spaceId")
-                .and_then(|v| v.as_str())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty());
-            if raw_cipher.is_empty() && raw_space.is_none() {
-                continue;
+            // Silently dropping a broken entry would delete it on the next settings save.
+            let raw_obj = raw.as_object().ok_or("Invalid account")?;
+            let id = raw_obj.get("id").and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty() && seen_ids.insert(*id))
+                .ok_or("Invalid or duplicate account id")?.to_owned();
+            let raw_cipher = raw_obj.get("secretCipher").and_then(Value::as_str).unwrap_or("").trim();
+            let mut space_id = raw_obj.get("spaceId").and_then(Value::as_str).unwrap_or("").trim().to_owned();
+            if !space_id.is_empty() && !valid_space_id(&space_id) {
+                return Err("Invalid account space".into());
             }
-            let mut space_id = raw_space.clone().unwrap_or_default();
-            if space_id.is_empty() || seen_spaces.contains(&space_id) {
-                loop {
-                    space_id = format!("SP-{}", random_suffix(4).to_uppercase());
-                    if !seen_spaces.contains(&space_id) {
-                        break;
-                    }
+            if space_id.is_empty() || !seen_spaces.insert(space_id.to_ascii_uppercase()) {
+                if raw_cipher.is_empty() {
+                    return Err("Missing or duplicate account space".into());
                 }
+                space_id.clear(); // Allocate a fresh space for this legacy inline credential.
             }
-            seen_spaces.insert(space_id.clone());
 
             let get_str = |key: &str| raw_obj.get(key).and_then(|v| v.as_str());
             let source = get_str("source").filter(|s| valid_source(s)).unwrap_or("manual").to_string();
@@ -199,7 +240,7 @@ impl VaultStore {
                 token_hint: get_str("tokenHint").unwrap_or("••••").to_string(),
                 has_refresh_token: raw_obj.get("hasRefreshToken").and_then(|v| v.as_bool()) == Some(true),
                 status,
-                secret_cipher: if raw_cipher.is_empty() { None } else { Some(raw_cipher) },
+                secret_cipher: (!raw_cipher.is_empty()).then(|| raw_cipher.to_owned()),
                 ..Default::default()
             };
             account.source_path = opt_nonempty_str(raw, "sourcePath");
@@ -249,7 +290,7 @@ impl VaultStore {
             let id = o.get("id")?.as_str()?;
             let to_account_id = o.get("toAccountId")?.as_str()?;
             let prompt = o.get("prompt")?.as_str()?;
-            if !o.get("task").map(|t| t.is_object()).unwrap_or(false) {
+            if !accounts.iter().any(|a| a.id == to_account_id) || !o.get("task")?.is_object() {
                 return None;
             }
             Some(ResumePoint {
@@ -272,135 +313,86 @@ impl VaultStore {
         })
     }
 
+    // Loading tolerates individual invalid settings; a live patch must pass in full.
+    fn apply_setting(settings: &mut Settings, key: &str, value: &Value) -> Result<(), String> {
+        let boolean = |err: &str| value.as_bool().ok_or_else(|| err.to_owned());
+        let number = || value.as_f64().filter(|n| n.is_finite());
+        match key {
+            "refreshIntervalMin" => {
+                settings.refresh_interval_min = number()
+                    .filter(|n| [0.0, 1.0, 5.0, 15.0, 30.0].contains(n))
+                    .ok_or("自动刷新间隔无效。")? as u32;
+            }
+            "launchAtLogin" => settings.launch_at_login = boolean("开机启动设置无效。")?,
+            "closeToTray" => settings.close_to_tray = boolean("托盘设置无效。")?,
+            "lowQuotaNotify" => settings.low_quota_notify = boolean("额度提醒设置无效。")?,
+            "autoSwitchOnLowQuota" => settings.auto_switch_on_low_quota = boolean("自动切换设置无效。")?,
+            "autoRenewTokens" => settings.auto_renew_tokens = boolean("自动刷新令牌设置无效。")?,
+            "autoCheckSubscription" => settings.auto_check_subscription = boolean("自动检查订阅设置无效。")?,
+            "autoRepairCodexNetwork" => settings.auto_repair_codex_network = boolean("自动修复连接设置无效。")?,
+            "autoRestartProxy" => settings.auto_restart_proxy = boolean("自动重启代理设置无效。")?,
+            "codexGlobalProxyEnv" => settings.codex_global_proxy_env = boolean("全局代理环境设置无效。")?,
+            "lowQuotaThreshold" => {
+                settings.low_quota_threshold = number().ok_or("低额度阈值无效。")?.round().clamp(5.0, 50.0);
+            }
+            "autoSwitchThreshold" => {
+                settings.auto_switch_threshold = number().ok_or("自动切换阈值无效。")?.round().clamp(5.0, 30.0);
+            }
+            "liveRefreshSecs" => {
+                settings.live_refresh_secs = number()
+                    .filter(|n| [0.0, 30.0, 60.0, 120.0, 300.0].contains(n))
+                    .ok_or("实时监测间隔无效。")? as u32;
+            }
+            "theme" => match value.as_str() {
+                Some(theme @ ("system" | "light" | "dark")) => settings.theme = theme.to_owned(),
+                _ => return Err("外观设置无效。".into()),
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub fn coerce_settings(input: &Value) -> Settings {
         let mut settings = Settings::default();
-        let obj = match input.as_object() {
-            Some(o) => o,
-            None => return settings,
-        };
-        if let Some(n) = obj.get("refreshIntervalMin").and_then(|v| v.as_f64()) {
-            if [0.0, 1.0, 5.0, 15.0, 30.0].contains(&n) {
-                settings.refresh_interval_min = n as u32;
-            }
-        }
-        let bool_keys: [(&str, &mut bool); 9] = [
-            ("launchAtLogin", &mut settings.launch_at_login),
-            ("closeToTray", &mut settings.close_to_tray),
-            ("lowQuotaNotify", &mut settings.low_quota_notify),
-            ("autoSwitchOnLowQuota", &mut settings.auto_switch_on_low_quota),
-            ("autoRenewTokens", &mut settings.auto_renew_tokens),
-            ("autoCheckSubscription", &mut settings.auto_check_subscription),
-            ("autoRepairCodexNetwork", &mut settings.auto_repair_codex_network),
-            ("autoRestartProxy", &mut settings.auto_restart_proxy),
-            ("codexGlobalProxyEnv", &mut settings.codex_global_proxy_env),
-        ];
-        for (k, target) in bool_keys {
-            if let Some(b) = obj.get(k).and_then(|v| v.as_bool()) {
-                *target = b;
-            }
-        }
-        if let Some(n) = obj.get("lowQuotaThreshold").and_then(|v| v.as_f64()) {
-            if n.is_finite() {
-                settings.low_quota_threshold = n.round().clamp(5.0, 50.0);
-            }
-        }
-        if let Some(n) = obj.get("autoSwitchThreshold").and_then(|v| v.as_f64()) {
-            if n.is_finite() {
-                settings.auto_switch_threshold = n.round().clamp(5.0, 30.0);
-            }
-        }
-        if let Some(t) = obj.get("theme").and_then(|v| v.as_str()) {
-            if ["system", "light", "dark"].contains(&t) {
-                settings.theme = t.to_string();
+        if let Some(obj) = input.as_object() {
+            for (key, value) in obj {
+                let _ = Self::apply_setting(&mut settings, key, value);
             }
         }
         settings
     }
 
     pub fn update_settings(&mut self, patch: &Value) -> Result<(), String> {
-        let obj: &Map<String, Value> = match patch.as_object() {
-            Some(o) => o,
-            None => return Err("设置内容无效。".into()),
-        };
         let mut next = self.settings.clone();
-        if let Some(v) = obj.get("refreshIntervalMin") {
-            let num = v.as_f64().filter(|n| [0.0, 1.0, 5.0, 15.0, 30.0].contains(n));
-            match num {
-                Some(n) => next.refresh_interval_min = n as u32,
-                None => return Err("自动刷新间隔无效。".into()),
-            }
+        for (key, value) in patch.as_object().ok_or("设置内容无效。")? {
+            Self::apply_setting(&mut next, key, value)?;
         }
-        let bool_fields: [(&str, &str); 7] = [
-            ("launchAtLogin", "开机启动设置无效。"),
-            ("closeToTray", "托盘设置无效。"),
-            ("lowQuotaNotify", "额度提醒设置无效。"),
-            ("autoSwitchOnLowQuota", "自动切换设置无效。"),
-            ("autoRepairCodexNetwork", "自动修复连接设置无效。"),
-            ("autoRestartProxy", "自动重启代理设置无效。"),
-            ("codexGlobalProxyEnv", "全局代理环境设置无效。"),
-        ];
-        for (key, err) in bool_fields {
-            if let Some(v) = obj.get(key) {
-                let b = v.as_bool().ok_or_else(|| err.to_string())?;
-                match key {
-                    "launchAtLogin" => next.launch_at_login = b,
-                    "closeToTray" => next.close_to_tray = b,
-                    "lowQuotaNotify" => next.low_quota_notify = b,
-                    "autoSwitchOnLowQuota" => next.auto_switch_on_low_quota = b,
-                    "autoRepairCodexNetwork" => next.auto_repair_codex_network = b,
-                    "autoRestartProxy" => next.auto_restart_proxy = b,
-                    "codexGlobalProxyEnv" => next.codex_global_proxy_env = b,
-                    // v1 updateSettings intentionally ignores these two legacy toggles.
-                    _ => {}
-                }
-            }
-        }
-        if let Some(v) = obj.get("lowQuotaThreshold") {
-            let n = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "低额度阈值无效。".to_string())?;
-            next.low_quota_threshold = n.round().clamp(5.0, 50.0);
-        }
-        if let Some(v) = obj.get("autoSwitchThreshold") {
-            let n = v.as_f64().filter(|n| n.is_finite()).ok_or_else(|| "自动切换阈值无效。".to_string())?;
-            next.auto_switch_threshold = n.round().clamp(5.0, 30.0);
-        }
-        if let Some(v) = obj.get("theme") {
-            match v.as_str() {
-                Some("system") => next.theme = "system".into(),
-                Some("light") => next.theme = "light".into(),
-                Some("dark") => next.theme = "dark".into(),
-                _ => return Err("外观设置无效。".into()),
-            }
-        }
+        let mut vault = self.pending()?;
+        vault.settings = &next;
+        self.persist(&vault)?;
         self.settings = next;
-        self.persist()
+        Ok(())
     }
 
-    fn serialize(&self) -> String {
-        let mut payload = serde_json::Map::new();
-        payload.insert("version".into(), json!(1));
-        payload.insert("accounts".into(), serde_json::to_value(&self.accounts).unwrap_or(Value::Array(vec![])));
-        payload.insert("settings".into(), serde_json::to_value(&self.settings).unwrap_or(Value::Null));
-        if let Some(active) = &self.active_account_id {
-            payload.insert("activeAccountId".into(), json!(active));
+    fn pending(&self) -> Result<VaultFile<'_>, String> {
+        if let Some(warning) = &self.load_warning {
+            return Err(warning.clone());
         }
-        if let Some(rp) = &self.resume_point {
-            payload.insert("resumePoint".into(), serde_json::to_value(rp).unwrap_or(Value::Null));
-        }
-        serde_json::to_string_pretty(&Value::Object(payload)).unwrap_or_default()
+        Ok(VaultFile {
+            version: 1,
+            accounts: self.accounts.iter().collect(),
+            settings: &self.settings,
+            active_account_id: self.active_account_id.as_deref(),
+            resume_point: self.resume_point.as_ref(),
+        })
     }
 
-    fn persist(&self) -> Result<(), String> {
-        atomic_write(&self.file_path, self.serialize().as_bytes()).map_err(|e| format!("写入保险库失败：{}", e))
+    fn persist(&self, vault: &VaultFile<'_>) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(vault).map_err(|e| format!("序列化保险库失败：{}", e))?;
+        atomic_write(&self.file_path, &bytes).map_err(|e| format!("写入保险库失败：{}", e))
     }
 
-    fn write_credential(&self, space_id: &str, cipher: &str) -> Result<(), String> {
-        atomic_write(&self.credential_path(space_id), cipher.as_bytes()).map_err(|e| e.to_string())
-    }
-
-    fn write_space_meta(&self, account: &StoredAccount) -> Result<(), String> {
-        if account.space_id.is_empty() {
-            return Ok(());
-        }
+    fn space_meta(account: &StoredAccount) -> Result<Vec<u8>, String> {
         let meta = json!({
             "spaceId": account.space_id,
             "accountId": account.account_id,
@@ -416,8 +408,9 @@ impl VaultStore {
                 "history": "shared"
             }
         });
-        let text = serde_json::to_string_pretty(&meta).unwrap_or_default() + "\n";
-        atomic_write(&self.space_meta_path(&account.space_id), text.as_bytes()).map_err(|e| e.to_string())
+        let mut bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+        bytes.push(b'\n');
+        Ok(bytes)
     }
 
     pub fn get_account(&self, id: &str) -> Option<StoredAccount> {
@@ -425,25 +418,82 @@ impl VaultStore {
     }
 
     pub fn save_account(&mut self, account: StoredAccount) -> Result<StoredAccount, String> {
-        let cipher = account
-            .secret_cipher
-            .clone()
-            .filter(|c| !c.is_empty())
-            .ok_or_else(|| "缺少加密凭证，无法保存账户。".to_string())?;
-        let mut copy = account;
-        if copy.space_id.is_empty() {
-            copy.space_id = self.new_space_id();
+        if account.id.trim().is_empty() {
+            return Err("账户 ID 无效。".into());
         }
-        copy.updated_at = now_iso();
-        self.write_credential(&copy.space_id, &cipher)?;
-        self.write_space_meta(&copy)?;
-        if let Some(idx) = self.accounts.iter().position(|a| a.id == copy.id) {
-            self.accounts[idx] = copy.clone();
+        if account.secret_cipher.as_deref().unwrap_or_default().trim().is_empty() {
+            return Err("缺少加密凭证，无法保存账户。".into());
+        }
+        let index = self.accounts.iter().position(|a| a.id == account.id);
+        self.commit_account(account, index)
+    }
+
+    fn commit_account(&mut self, mut next: StoredAccount, index: Option<usize>) -> Result<StoredAccount, String> {
+        let mut vault = self.pending()?;
+        let old = index.map(|i| &self.accounts[i]);
+        if let Some(old) = old {
+            if !next.space_id.is_empty() && next.space_id != old.space_id {
+                return Err("账户空间不匹配。".into());
+            }
+            next.space_id.clone_from(&old.space_id);
+        }
+        if next.space_id.is_empty() {
+            let used = self.accounts.iter().map(|a| a.space_id.to_ascii_uppercase()).collect();
+            next.space_id = self.new_space_id(&used)?;
+        }
+        if !valid_space_id(&next.space_id) || self.accounts.iter().any(|a| {
+            a.id != next.id && a.space_id.eq_ignore_ascii_case(&next.space_id)
+        }) {
+            return Err("账户空间无效或已被占用。".into());
+        }
+        next.updated_at = now_iso();
+        if let Some(i) = index {
+            vault.accounts[i] = &next;
         } else {
-            self.accounts.push(copy.clone());
+            vault.accounts.push(&next);
         }
-        self.persist()?;
-        Ok(copy)
+
+        let space = self.spaces_dir.join(&next.space_id);
+        let credential = self.credential_path(&next.space_id);
+        let meta = Self::space_meta(&next)?;
+        let cipher = next.secret_cipher.as_deref().unwrap_or_default();
+        let write_cipher = !cipher.is_empty() && (old.and_then(|a| a.secret_cipher.as_deref()) != Some(cipher)
+            || !credential.try_exists().map_err(|e| e.to_string())?);
+        if index.is_none() {
+            // Never reuse an orphaned directory or overwrite its credential.
+            fs::create_dir_all(&self.spaces_dir).map_err(|e| e.to_string())?;
+            fs::create_dir(&space).map_err(|e| format!("创建账户空间失败：{}", e))?;
+        }
+        let mut backups = Vec::new();
+        let result = (|| {
+            let path = self.space_meta_path(&next.space_id);
+            backups.push(SpaceBackup::replace(path, &meta).map_err(|e| format!("写入账户信息失败：{}", e))?);
+            if write_cipher {
+                backups.push(SpaceBackup::replace(credential, cipher.as_bytes())
+                    .map_err(|e| format!("写入加密凭证失败：{}", e))?);
+            }
+            self.persist(&vault)
+        })();
+        if let Err(e) = result {
+            for backup in backups.into_iter().rev() {
+                if let Err(err) = backup.restore() {
+                    self.load_warning = Some(format!("恢复账户空间失败：{}。保险库已设为只读，请检查备份。", err));
+                }
+            }
+            if index.is_none() {
+                let _ = fs::remove_dir(space);
+            }
+            return Err(self.load_warning.clone().unwrap_or(e));
+        }
+        for backup in backups {
+            backup.discard();
+        }
+        if let Some(i) = index {
+            self.accounts[i] = next.clone();
+        } else {
+            self.accounts.push(next.clone());
+        }
+        Ok(next)
     }
 
     pub fn update_account(&mut self, id: &str, patch: AccountPatch) -> Result<StoredAccount, String> {
@@ -465,8 +515,10 @@ impl VaultStore {
         if let Some(v) = patch.auth_mode {
             next.auth_mode = v;
         }
-        let has_cipher_patch = patch.secret_cipher.is_some();
         if let Some(v) = patch.secret_cipher {
+            if v.trim().is_empty() {
+                return Err("缺少加密凭证，无法保存账户。".into());
+            }
             next.secret_cipher = Some(v);
         }
         if let Some(v) = patch.token_hint {
@@ -526,39 +578,54 @@ impl VaultStore {
         if let Some(v) = patch.totp_enabled {
             next.totp_enabled = v;
         }
-        if next.space_id.is_empty() {
-            next.space_id = self.new_space_id();
-        }
-        next.updated_at = now_iso();
-        if has_cipher_patch {
-            let cipher = next.secret_cipher.clone().unwrap_or_default();
-            self.write_credential(&next.space_id, &cipher)?;
-        }
-        self.write_space_meta(&next)?;
-        self.accounts[idx] = next.clone();
-        self.persist()?;
-        Ok(next)
+        self.commit_account(next, Some(idx))
     }
 
     pub fn remove_account(&mut self, id: &str) -> Result<bool, String> {
-        let existing = match self.accounts.iter().find(|a| a.id == id).cloned() {
-            Some(a) => a,
-            None => return Ok(false),
+        let Some(index) = self.accounts.iter().position(|a| a.id == id) else {
+            return Ok(false);
         };
-        self.accounts.retain(|a| a.id != id);
-        if self.active_account_id.as_deref() == Some(id) {
+        let mut vault = self.pending()?;
+        vault.accounts.remove(index);
+        let clear_active = vault.active_account_id == Some(id);
+        let clear_resume = vault.resume_point.is_some_and(|rp| {
+            rp.to_account_id == id || rp.from_account_id.as_deref() == Some(id)
+        });
+        if clear_active {
+            vault.active_account_id = None;
+        }
+        if clear_resume {
+            vault.resume_point = None;
+        }
+        self.persist(&vault)?;
+        let removed = self.accounts.remove(index);
+        if clear_active {
             self.active_account_id = None;
         }
-        if let Some(rp) = &self.resume_point {
-            if rp.to_account_id == id || rp.from_account_id.as_deref() == Some(id) {
-                self.resume_point = None;
-            }
+        if clear_resume {
+            self.resume_point = None;
         }
-        self.persist()?;
-        if !existing.space_id.is_empty() {
-            let _ = fs::remove_dir_all(self.spaces_dir.join(&existing.space_id));
+        if valid_space_id(&removed.space_id) {
+            let _ = fs::remove_dir_all(self.spaces_dir.join(removed.space_id));
         }
         Ok(true)
+    }
+
+    pub fn commit_switch(&mut self, id: &str, point: ResumePoint) -> Result<(), String> {
+        let target = self.accounts.iter().find(|a| a.id == id).ok_or("账户不存在或已被移除。")?;
+        if point.to_account_id != id {
+            return Err("续接点与目标账户不匹配。".into());
+        }
+        if target.auth_mode != "oauth" || account_needs_relogin(target) {
+            return Err("目标账户当前无法切换。".into());
+        }
+        let mut vault = self.pending()?;
+        vault.active_account_id = Some(id);
+        vault.resume_point = Some(&point);
+        self.persist(&vault)?;
+        self.active_account_id = Some(id.to_owned());
+        self.resume_point = Some(point);
+        Ok(())
     }
 
     pub fn set_active_account_id(&mut self, id: Option<String>) -> Result<(), String> {
@@ -570,13 +637,19 @@ impl VaultStore {
         if self.active_account_id == id {
             return Ok(());
         }
+        let mut vault = self.pending()?;
+        vault.active_account_id = id.as_deref();
+        self.persist(&vault)?;
         self.active_account_id = id;
-        self.persist()
+        Ok(())
     }
 
     pub fn set_resume_point(&mut self, rp: Option<ResumePoint>) -> Result<(), String> {
+        let mut vault = self.pending()?;
+        vault.resume_point = rp.as_ref();
+        self.persist(&vault)?;
         self.resume_point = rp;
-        self.persist()
+        Ok(())
     }
 
     pub fn encrypt_text(&self, plain: &str) -> Result<String, String> {
@@ -635,6 +708,7 @@ impl VaultStore {
     }
 }
 
+#[derive(Default)]
 pub struct VaultData {
     pub accounts: Vec<StoredAccount>,
     pub settings: Settings,
@@ -710,8 +784,261 @@ pub fn account_needs_relogin(account: &StoredAccount) -> bool {
     account.status == "reauth" || (account.status == "error" && account.status_code.as_deref() == Some("auth"))
 }
 
-// Keep unused import warning away for str_field helper; useful in tests.
-#[allow(dead_code)]
-fn _unused(v: &Value) -> Option<&str> {
-    str_field(v, "id")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    struct TestDir(PathBuf);
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture() -> (TestDir, VaultStore) {
+        let path = std::env::temp_dir().join(format!("vault-store-test-{}", crate::util::new_uuid()));
+        fs::create_dir(&path).unwrap();
+        let mut store = VaultStore::new(&path);
+        store.load();
+        (TestDir(path), store)
+    }
+
+    fn account(id: &str) -> StoredAccount {
+        StoredAccount {
+            id: id.into(),
+            space_id: format!("SP-{}", id),
+            secret_cipher: Some(format!("fake-cipher-{}", id)),
+            ..Default::default()
+        }
+    }
+
+    fn point(id: &str) -> ResumePoint {
+        ResumePoint {
+            id: format!("resume-{}", id),
+            to_account_id: id.into(),
+            status: "pending".into(),
+            ..Default::default()
+        }
+    }
+
+    fn reload(dir: &TestDir) -> VaultStore {
+        let mut store = VaultStore::new(&dir.0);
+        store.load();
+        assert!(store.load_warning.is_none(), "{:?}", store.load_warning);
+        store
+    }
+
+    #[test]
+    fn settings_round_trip_ui_values_and_reject_invalid_patches() {
+        let (dir, mut store) = fixture();
+        assert!(store.settings.auto_renew_tokens && store.settings.auto_check_subscription);
+        for (interval, input, threshold) in [(0, 1.0, 5.0), (1, 5.0, 5.0), (5, 17.6, 18.0), (15, 50.0, 50.0), (30, 90.0, 50.0)] {
+            store.update_settings(&json!({
+                "refreshIntervalMin": interval, "lowQuotaThreshold": input,
+                "autoRenewTokens": interval == 1, "autoCheckSubscription": interval == 5
+            })).unwrap();
+            let settings = reload(&dir).settings;
+            assert_eq!(settings.refresh_interval_min, interval);
+            assert_eq!(settings.low_quota_threshold, threshold);
+            assert_eq!(settings.auto_renew_tokens, interval == 1);
+            assert_eq!(settings.auto_check_subscription, interval == 5);
+        }
+        store.update_settings(&json!({"liveRefreshSecs": 30})).unwrap();
+        assert_eq!(reload(&dir).settings.live_refresh_secs, 30);
+        let before = fs::read(&store.file_path).unwrap();
+        for bad in [
+            json!({"autoRenewTokens": 0}), json!({"autoCheckSubscription": "false"}),
+            json!({"autoRenewTokens": true, "refreshIntervalMin": 7}),
+            json!({"refreshIntervalMin": 1.5}), json!({"lowQuotaThreshold": null}),
+            json!({"liveRefreshSecs": 45}),
+        ] {
+            assert!(store.update_settings(&bad).is_err());
+        }
+        assert!(!store.settings.auto_renew_tokens);
+        assert_eq!(fs::read(&store.file_path).unwrap(), before);
+    }
+
+    #[test]
+    fn zero_quota_and_v1_status_codes_survive_reload_without_rewriting_credentials() {
+        let (dir, mut store) = fixture();
+        let mut next = store.save_account(account("A")).unwrap();
+        assert!(!store.to_view(&next).low_quota);
+        let path = store.credential_path(&next.space_id);
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+        let modified = file.metadata().unwrap().modified().unwrap();
+        drop(file);
+        next.quota = Some(QuotaSnapshot {
+            primary: Some(QuotaWindow {
+                kind: "primary".into(), label: "5h".into(), used_percent: 100.0,
+                remaining_percent: 0.0, ..Default::default()
+            }),
+            credits: Some(CreditsInfo { balance: Some(0.0), ..Default::default() }),
+            ..Default::default()
+        });
+        next.reset_credits = Some(ResetCreditsSnapshot::default());
+        next.status = "error".into();
+        for code in ["auth", "network", "rate_limit", "server", "permission", "unknown", "unsupported"] {
+            next.status_code = Some(code.into());
+            next = store.save_account(next).unwrap();
+            let loaded = reload(&dir);
+            let view = loaded.to_view(&loaded.accounts[0]);
+            assert_eq!(view.status_code.as_deref(), Some(code));
+            assert_eq!(view.needs_relogin, code == "auth");
+            assert!(view.stale && view.low_quota);
+            let quota = view.quota.unwrap();
+            assert_eq!(crate::util::lowest_remaining(&quota), Some(0.0));
+            assert_eq!(quota.credits.unwrap().balance, Some(0.0));
+            assert_eq!(view.reset_credits.unwrap().available_count, 0);
+        }
+        store.update_account("A", AccountPatch::full_replace_from(&next)).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+        for path in [&store.file_path, &store.space_meta_path("SP-A")] {
+            let text = fs::read_to_string(path).unwrap();
+            assert!(!text.contains("secretCipher") && !text.contains("fake-cipher"));
+        }
+        next.secret_cipher = Some("rotated-fake".into());
+        store.save_account(next).unwrap();
+        assert_eq!(reload(&dir).accounts[0].secret_cipher.as_deref(), Some("rotated-fake"));
+    }
+
+    #[test]
+    fn only_an_explicit_valid_switch_sets_the_active_account() {
+        let (dir, mut store) = fixture();
+        store.save_account(account("A")).unwrap();
+        store.save_account(account("B")).unwrap();
+        assert!(reload(&dir).active_account_id.is_none());
+        let mut file: Value = serde_json::from_slice(&fs::read(&store.file_path).unwrap()).unwrap();
+        file["activeAccountId"] = json!("missing");
+        fs::write(&store.file_path, file.to_string()).unwrap();
+        let mut store = reload(&dir);
+        assert!(store.active_account_id.is_none());
+        assert!(store.commit_switch("missing", point("missing")).is_err());
+        assert!(store.commit_switch("B", point("A")).is_err());
+        assert!(store.active_account_id.is_none() && store.resume_point.is_none());
+        store.commit_switch("B", point("B")).unwrap();
+        let mut store = reload(&dir);
+        assert_eq!(store.active_account_id.as_deref(), Some("B"));
+        assert_eq!(store.resume_point.as_ref().unwrap().to_account_id, "B");
+        assert!(store.remove_account("B").unwrap());
+        assert!(store.active_account_id.is_none() && store.resume_point.is_none());
+        let store = reload(&dir);
+        assert_eq!(store.accounts[0].id, "A");
+        assert!(store.active_account_id.is_none() && store.resume_point.is_none());
+        assert!(!store.spaces_dir.join("SP-B").exists());
+    }
+
+    #[test]
+    fn failed_commit_preserves_memory_and_restores_space_files() {
+        let (dir, mut store) = fixture();
+        let original = store.save_account(account("A")).unwrap();
+        store.save_account(account("B")).unwrap();
+        store.commit_switch("A", point("A")).unwrap();
+        let meta = store.space_meta_path("SP-A");
+        let before = fs::read(&meta).unwrap();
+        let vault = store.file_path.clone();
+        let original_bytes = fs::read(&vault).unwrap();
+        // A directory at the destination forces the final rename to fail on all platforms.
+        store.file_path = dir.0.join("blocked");
+        fs::create_dir(&store.file_path).unwrap();
+        assert!(store.commit_switch("B", point("B")).is_err());
+        assert!(store.set_active_account_id(None).is_err());
+        assert!(store.set_resume_point(None).is_err());
+        assert!(store.update_settings(&json!({"autoRenewTokens": false})).is_err());
+        assert!(store.remove_account("A").is_err());
+        let mut changed = original.clone();
+        changed.label = "changed".into();
+        changed.secret_cipher = Some("different-fake".into());
+        assert!(store.save_account(changed.clone()).is_err());
+        assert!(store.update_account("A", AccountPatch::full_replace_from(&changed)).is_err());
+        assert!(store.save_account(account("C")).is_err());
+        assert!(store.settings.auto_renew_tokens);
+        assert_eq!(store.active_account_id.as_deref(), Some("A"));
+        assert_eq!(store.resume_point.as_ref().unwrap().id, "resume-A");
+        assert_eq!(store.accounts.len(), 2);
+        assert_eq!(store.accounts[0].label, original.label);
+        assert_eq!(store.accounts[0].secret_cipher, original.secret_cipher);
+        assert_eq!(fs::read(&vault).unwrap(), original_bytes);
+        assert_eq!(fs::read(&meta).unwrap(), before);
+        assert_eq!(fs::read_to_string(store.credential_path("SP-A")).unwrap(), "fake-cipher-A");
+        assert!(!store.spaces_dir.join("SP-C").exists());
+        assert_eq!(fs::read_dir(meta.parent().unwrap()).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 3);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_sharing_errors_preserve_live_files_and_block_saves_after_read_error() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let (dir, mut store) = fixture();
+        let mut next = store.save_account(account("A")).unwrap();
+        let credential = store.credential_path(&next.space_id);
+        let lock = |path: &Path| fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        let locked = lock(&credential);
+        next.status = "ok".into();
+        next = store.save_account(next).unwrap();
+        let before = fs::read(&store.file_path).unwrap();
+        let meta = store.space_meta_path(&next.space_id);
+        let original_meta = fs::read(&meta).unwrap();
+        next.label = "not saved".into();
+        next.secret_cipher = Some("different-fake".into());
+        assert!(store.save_account(next).is_err());
+        drop(locked);
+        assert_eq!(fs::read_to_string(&credential).unwrap(), "fake-cipher-A");
+        assert_eq!(fs::read(&meta).unwrap(), original_meta);
+        assert_eq!(fs::read_dir(meta.parent().unwrap()).unwrap().count(), 2);
+
+        let locked = lock(&store.file_path);
+        assert!(store.update_settings(&json!({"theme":"dark"})).is_err());
+        store.load();
+        drop(locked);
+        assert!(store.load_warning.is_some());
+        assert!(store.update_settings(&json!({"theme":"light"})).is_err());
+        assert_eq!(fs::read(&store.file_path).unwrap(), before);
+        assert_eq!(fs::read_dir(&dir.0).unwrap().count(), 2);
+        assert_eq!(reload(&dir).accounts[0].status, "ok");
+    }
+
+    #[test]
+    fn failed_load_blocks_all_writes_until_a_successful_reload() {
+        let (dir, mut store) = fixture();
+        let original = store.save_account(account("A")).unwrap();
+        let valid = fs::read(&store.file_path).unwrap();
+        for broken in ["{", r#"{"version":2,"accounts":[]}"#, r#"{"version":1,"accounts":[{}]}"#] {
+            fs::write(&store.file_path, broken).unwrap();
+            store.load();
+            assert!(store.load_warning.is_some());
+            assert_eq!(store.accounts[0].id, original.id);
+            assert!(store.update_settings(&json!({"theme":"dark"})).is_err());
+            assert!(store.save_account(account("B")).is_err());
+            assert!(store.remove_account("A").is_err());
+            assert!(store.commit_switch("A", point("A")).is_err());
+            assert!(!store.spaces_dir.join("SP-B").exists());
+            assert_eq!(fs::read_to_string(&store.file_path).unwrap(), broken);
+        }
+        fs::write(&store.file_path, valid).unwrap();
+        store.load();
+        store.update_settings(&json!({"theme":"dark"})).unwrap();
+        assert_eq!(reload(&dir).settings.theme, "dark");
+    }
+
+    #[test]
+    fn v1_inline_cipher_is_never_lost_on_migration_failure() {
+        let (dir, mut store) = fixture();
+        let legacy = json!({"version":1, "accounts":[{"id":"A", "secretCipher":"fake-inline"}]}).to_string();
+        fs::write(&store.file_path, &legacy).unwrap();
+        fs::write(&store.spaces_dir, "blocked").unwrap();
+        store.load();
+        assert!(store.load_warning.is_some());
+        assert!(store.update_settings(&json!({"refreshIntervalMin":0})).is_err());
+        assert_eq!(fs::read_to_string(&store.file_path).unwrap(), legacy);
+        fs::remove_file(&store.spaces_dir).unwrap();
+        store.load();
+        store.update_settings(&json!({"refreshIntervalMin":0})).unwrap();
+        assert!(!fs::read_to_string(&store.file_path).unwrap().contains("fake-inline"));
+        assert_eq!(reload(&dir).accounts[0].secret_cipher.as_deref(), Some("fake-inline"));
+    }
 }

@@ -1,15 +1,26 @@
 import type {
   AccountView,
   AddResult,
+  AppNotification,
+  AutoSwitchOutcome,
+  BackupExportResult,
+  BackupImportResult,
+  BackupPassphraseStatus,
+  BackupSnapshotInfo,
   CodexCapabilities,
   CodexControlResult,
   DiagnosticsSummary,
+  FusionOverview,
+  FusionQuotaSync,
+  MonitorStatus,
   NetworkHealthSnapshot,
+  QuotaHistory,
   RefreshResult,
   RepairResult,
   ResumePoint,
   ScanResult,
   Settings,
+  SwitchProgressEvent,
   SwitchResult,
   TotpCodeResult,
   VaultSnapshot,
@@ -28,8 +39,33 @@ declare global {
           isMaximized: () => Promise<boolean>;
         };
       };
+      event?: {
+        listen: <T>(event: string, handler: (event: { payload: T }) => void) => Promise<() => void>;
+      };
     };
   }
+}
+
+/**
+ * Subscribes to a backend push event. Returns a no-op unsubscribe in browser
+ * preview mode where the Rust core is not running.
+ */
+export function subscribe<T>(event: string, handler: (payload: T) => void): () => void {
+  let disposed = false;
+  let off: (() => void) | null = null;
+  const listener = window.__TAURI__?.event?.listen;
+  if (listener) {
+    void listener<T>(event, (payload) => {
+      if (!disposed) handler(payload.payload);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else off = unlisten;
+    }).catch(() => undefined);
+  }
+  return () => {
+    disposed = true;
+    off?.();
+  };
 }
 
 export function isTauri(): boolean {
@@ -139,6 +175,7 @@ function makeAccount(
 }
 
 let mockSnapshot: VaultSnapshot = {
+  revision: 1,
   accounts: [
     makeAccount('a1', 'Lin Yue', 'lin.yue@studio.dev', 'SP-38A1', 28, 46),
     makeAccount('a2', 'Ops 备用', 'ops@studio.dev', 'SP-7C2E', 12, 74),
@@ -152,17 +189,18 @@ let mockSnapshot: VaultSnapshot = {
     lowQuotaThreshold: 20,
     autoSwitchOnLowQuota: false,
     autoSwitchThreshold: 15,
+    liveRefreshSecs: 60,
     autoRenewTokens: true,
     autoCheckSubscription: true,
     autoRepairCodexNetwork: true,
     autoRestartProxy: true,
     codexGlobalProxyEnv: true,
-    theme: 'dark'
+    theme: 'light'
   },
   meta: {
     dataDir: 'C:\\Users\\Administrator\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.0.0',
+    appVersion: '2.1.0',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Administrator\\.codex',
     history: {
@@ -332,6 +370,178 @@ function mockDiagnostics(): DiagnosticsSummary {
   };
 }
 
+function mockFusion(rangeHours: number): FusionOverview {
+  const bucketHours = rangeHours <= 26 ? 1 : rangeHours <= 200 ? 6 : 24;
+  const count = rangeHours <= 26 ? 24 : rangeHours <= 200 ? 28 : 30;
+  const bucketMs = bucketHours * 3_600_000;
+  const start = Date.now() - bucketMs * count;
+  const buckets = Array.from({ length: count }, (_, index) => {
+    const wave = 0.5 + 0.5 * Math.sin((index / count) * Math.PI * 2.4 + 0.7);
+    const input = Math.round(90_000 * wave * (0.7 + ((index * 37) % 13) / 18));
+    const cached = Math.round(input * 0.62);
+    const output = Math.round(input * 0.09);
+    const reasoning = Math.round(input * 0.025);
+    return {
+      start: new Date(start + index * bucketMs).toISOString(),
+      input,
+      cached,
+      output,
+      reasoning,
+      total: input + output + reasoning,
+      primaryUsed: Math.min(100, Math.max(0, (index / count) * 84 + ((index * 7) % 9))),
+      secondaryUsed: Math.min(100, 42 + index * 1.5)
+    };
+  });
+  const totals = buckets.reduce(
+    (acc, bucket) => ({
+      tokens: acc.tokens + bucket.total,
+      input: acc.input + bucket.input,
+      cached: acc.cached + bucket.cached,
+      output: acc.output + bucket.output,
+      reasoning: acc.reasoning + bucket.reasoning
+    }),
+    { tokens: 0, input: 0, cached: 0, output: 0, reasoning: 0 }
+  );
+  const accounts = mockSnapshot.accounts
+    .filter((account) => account.authMode === 'oauth')
+    .map((account, index) => ({
+      id: account.id,
+      name: account.label || account.name || account.email || account.id,
+      accountId: account.accountId,
+      planType: account.planType,
+      tokens: Math.round(totals.tokens * [0.52, 0.3, 0.18][index % 3]),
+      sessions: [12, 7, 4][index % 3],
+      lastActiveAt: minsFromNow(-[3, 42, 260][index % 3]),
+      primaryRemaining: account.quota?.primary?.remainingPercent,
+      secondaryRemaining: account.quota?.secondary?.remainingPercent,
+      quotaFetchedAt: account.lastSyncedAt,
+      active: account.id === mockSnapshot.activeAccountId
+    }));
+  const latest = buckets[buckets.length - 1];
+  const samples = buckets.slice(-12).map((bucket) => ({
+    at: bucket.start,
+    primaryUsed: bucket.primaryUsed,
+    secondaryUsed: bucket.secondaryUsed,
+    planType: 'plus'
+  }));
+  const sessionTitles = [
+    'CodexVault 融合分析页开发',
+    '拉取最新目录并校准分支',
+    '修复 durable WebSocket 重连',
+    '重构账户切换流程',
+    '生成产品设计演示稿',
+    '检查 MCP 工具链',
+    '同步项目文档',
+    '优化额度监测面板'
+  ];
+  const projects = ['CodexVault', 'WanNengJiFenJu', 'DesktopControl', '设计交付'];
+  const models = ['gpt-6.3-astra', 'gpt-6.3-mini', 'gpt-6.3-codex'];
+  return {
+    rangeHours,
+    generatedAt: now(),
+    totals: {
+      ...totals,
+      cacheHitRate: totals.input > 0 ? totals.cached / totals.input : 0,
+      sessions: accounts.reduce((sum, account) => sum + account.sessions, 0),
+      activeAccounts: accounts.length
+    },
+    timeline: buckets,
+    accounts,
+    models: models.map((model, index) => ({
+      key: model,
+      label: model,
+      tokens: Math.round(totals.tokens * [0.68, 0.22, 0.1][index]),
+      share: [0.68, 0.22, 0.1][index]
+    })),
+    projects: projects.map((project, index) => ({
+      key: project,
+      label: project,
+      tokens: Math.round(totals.tokens * [0.46, 0.28, 0.16, 0.1][index]),
+      share: [0.46, 0.28, 0.16, 0.1][index],
+      detail: index === 0 ? 'E:\\GitHub\\CodexVault' : index === 1 ? 'E:\\GitHub\\WanNengJiFenJu' : undefined
+    })),
+    sessions: sessionTitles.map((title, index) => ({
+      id: 'session-' + index,
+      title,
+      model: models[index % 3],
+      accountName: accounts[index % accounts.length]?.name,
+      project: projects[index % projects.length],
+      cwd: index % 2 === 0 ? 'E:\\GitHub\\CodexVault' : 'E:\\GitHub\\WanNengJiFenJu',
+      gitBranch: index % 2 === 0 ? 'release/account-workbench' : 'gpt/dev',
+      tokensUsed: Math.round(totals.tokens / (12 + index * 4)),
+      updatedAt: minsFromNow(-(index * 37 + 8)),
+      archived: index > 6,
+      source: index % 3 === 0 ? 'vscode' : 'Codex Desktop'
+    })),
+    burn: {
+      accountId: accounts[0]?.accountId,
+      accountName: accounts[0]?.name,
+      tokensPerHour: Math.round(totals.tokens / Math.max(1, rangeHours)),
+      quotaPercentPerHour: 6.4,
+      primaryUsed: latest.primaryUsed,
+      primaryRemaining: Math.max(0, 100 - (latest.primaryUsed || 0)),
+      secondaryUsed: latest.secondaryUsed,
+      secondaryRemaining: Math.max(0, 100 - (latest.secondaryUsed || 0)),
+      windowMinutes: 300,
+      minutesToExhaustion: 78,
+      projectedAt: minsFromNow(78),
+      lastSampleAt: latest.start,
+      samples
+    },
+    calibration: {
+      tokensPerPercent: 12_400,
+      estimatedTokensRemaining: Math.round((latest.primaryUsed != null ? 100 - latest.primaryUsed : 12) * 12_400),
+      samples: 4,
+      confidence: 0.67
+    },
+    insights: [
+      {
+        key: 'low-quota',
+        severity: 'warn',
+        title: '当前账户额度偏低',
+        detail: 'Research 最低剩余 12%，低于提醒阈值 20%。'
+      },
+      {
+        key: 'burn-spike',
+        severity: 'warn',
+        title: 'Token 消耗激增',
+        detail: '最近时段消耗 122K tokens，是区间均值 63K 的 1.9 倍。'
+      },
+      {
+        key: 'no-usage-info',
+        severity: 'info',
+        title: '融合缓存已持久化',
+        detail: '重启后将复用已解析的会话签名，只重新读取变化的 rollout。'
+      }
+    ],
+    config: {
+      present: true,
+      path: 'C:\\Users\\Administrator\\.codex\\config.toml',
+      model: 'gpt-6.3-astra',
+      reasoningEffort: 'high',
+      sandboxMode: 'danger-full-access',
+      approvalPolicy: 'never',
+      modelProvider: 'openai',
+      serviceTier: 'default',
+      modelVerbosity: 'high',
+      cliVersion: '0.180.0-alpha.5.1',
+      originator: 'Codex Desktop',
+      mcpServers: ['node_repl'],
+      pluginCount: 13,
+      marketplaceCount: 3,
+      warnings: ['Codex 当前为「完全访问 + 免审批」：可无确认执行任意命令，切换账户前请确认工作目录可信。']
+    },
+    sources: {
+      threadsDb: true,
+      rolloutFiles: 13,
+      usageEvents: 415,
+      quotaSnapshots: 419,
+      truncatedFiles: 2,
+      lastRolloutAt: minsFromNow(-2)
+    }
+  };
+}
+
 function mockRuntime(snapshot: VaultSnapshot, overrides: Partial<VaultSnapshot['runtime']> = {}) {
   const active = snapshot.accounts.find((a) => a.id === snapshot.activeAccountId);
   return {
@@ -387,6 +597,8 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown>): Pr
       } as ScanResult as T;
     case 'import_local':
       return { accountId: 'a1', snapshot: mockSnapshot, action: 'updated' } as AddResult as T;
+    case 'sync_login':
+      return { accountId: args.accountId as string, snapshot: mockSnapshot, action: 'updated' } as AddResult as T;
     case 'add_credential': {
       const input = args.input as { kind: string; label?: string; raw?: string; accessToken?: string; note?: string };
       const id = 'a' + (mockSnapshot.accounts.length + 1);
@@ -434,6 +646,140 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown>): Pr
       };
       mockSnapshot.runtime = mockRuntime(mockSnapshot);
       return { snapshot: mockSnapshot, okCount, failedCount: 0 } as RefreshResult as T;
+    }
+    case 'preflight_account': {
+      const id = args.accountId as string;
+      const target = mockSnapshot.accounts.find((a) => a.id === id);
+      if (!target) throw new Error('账户不存在或已被移除。');
+      mockSnapshot = {
+        ...mockSnapshot,
+        revision: (mockSnapshot.revision ?? 1) + 1,
+        accounts: mockSnapshot.accounts.map((a) =>
+          a.id === id ? { ...a, status: 'ok', lastSyncedAt: now(), quota: a.quota ? { ...a.quota, fetchedAt: now() } : quota(20, 40) } : a
+        )
+      };
+      return mockSnapshot as T;
+    }
+    case 'quota_history': {
+      const id = args.accountId as string;
+      const account = mockSnapshot.accounts.find((a) => a.id === id);
+      const base = account?.quota?.primary?.remainingPercent ?? 60;
+      const baseSecondary = account?.quota?.secondary?.remainingPercent ?? 40;
+      const points = Array.from({ length: 26 }, (_, i) => {
+        const t = i / 25;
+        return {
+          at: new Date(Date.now() - (25 - i) * 55 * 60_000).toISOString(),
+          primary: Math.max(0, Math.min(100, base + Math.sin(t * 7) * 9 - t * 6)),
+          secondary: Math.max(0, Math.min(100, baseSecondary + Math.sin(t * 5 + 1) * 6 - t * 4))
+        };
+      });
+      return { accountId: id, points, fetchedAt: now() } as QuotaHistory as T;
+    }
+    case 'backup_export': {
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 13);
+      const fileName = `codexvault-backup-${stamp}.cvault`;
+      return {
+        fileName,
+        count: mockSnapshot.accounts.length,
+        path: `C:\\Users\\Administrator\\AppData\\Roaming\\CodexVault\\backups\\${fileName}`
+      } as BackupExportResult as T;
+    }
+    case 'backup_pick_file':
+      return '{"format":"codexvault-backup","version":1}' as T;
+    case 'backup_import':
+      return {
+        snapshot: mockSnapshot,
+        importedCount: 1,
+        updatedCount: 1,
+        addedAccounts: [
+          {
+            id: 'restored-1',
+            label: '恢复账户',
+            email: 'restored@example.test',
+            authMode: 'oauth',
+            hasLogin: true,
+            hasTotp: false,
+            hasRefreshToken: true
+          }
+        ],
+        updatedAccounts: []
+      } as BackupImportResult as T;
+    case 'backup_passphrase_status':
+      return { hasPassphrase: true } as BackupPassphraseStatus as T;
+    case 'backup_clear_passphrase':
+      return undefined as T;
+    case 'backup_snapshots':
+      return [
+        {
+          name: 'pre-switch-20261227-101500.snapshot',
+          path: 'C:\\Users\\Administrator\\AppData\\Roaming\\CodexVault\\backups\\pre-switch-20261227-101500.snapshot',
+          createdAt: minsFromNow(-14),
+          sizeBytes: 24_576
+        },
+        {
+          name: 'pre-switch-20261226-221500.snapshot',
+          path: 'C:\\Users\\Administrator\\AppData\\Roaming\\CodexVault\\backups\\pre-switch-20261226-221500.snapshot',
+          createdAt: minsFromNow(-740),
+          sizeBytes: 24_064
+        }
+      ] as BackupSnapshotInfo[] as T;
+    case 'backup_restore_snapshot':
+      return {
+        snapshot: mockSnapshot,
+        importedCount: 0,
+        updatedCount: 2,
+        addedAccounts: [],
+        updatedAccounts: []
+      } as BackupImportResult as T;
+    case 'fusion_overview':
+      return mockFusion((args.rangeHours as number) || 24) as FusionOverview as T;
+    case 'fusion_sync_quota':
+      return {
+        checkedAt: now(),
+        scanned: 13,
+        snapshots: 419,
+        lastSampleAt: minsFromNow(-1),
+        updated: [
+          {
+            accountId: 'a1',
+            accountName: 'Lin Yue',
+            at: now(),
+            planType: 'plus',
+            primaryUsed: 28,
+            secondaryUsed: 46
+          }
+        ]
+      } as FusionQuotaSync as T;
+    case 'monitor_status': {
+      const accounts = mockSnapshot.accounts
+        .filter((a) => a.authMode === 'oauth')
+        .map((a) => ({
+          id: a.id,
+          name: a.label || a.name || a.email || a.id,
+          live: a.id === mockSnapshot.activeAccountId && mockSnapshot.runtime?.codexProcessRunning === true,
+          inFlight: false,
+          lastAttemptAt: a.lastSyncedAt,
+          nextRefreshAt: new Date(Date.now() + (a.id === mockSnapshot.activeAccountId ? 45_000 : 240_000)).toISOString(),
+          intervalSecs: a.id === mockSnapshot.activeAccountId ? 60 : 300,
+          primaryRemaining: a.quota?.primary?.remainingPercent,
+          secondaryRemaining: a.quota?.secondary?.remainingPercent
+        }));
+      return {
+        enabled: true,
+        running: false,
+        codexRunning: mockSnapshot.runtime?.codexProcessRunning ?? false,
+        activeAccountId: mockSnapshot.activeAccountId,
+        liveIntervalSecs: 60,
+        intervalSecs: 300,
+        tickCount: 128 + Math.round((Date.now() % 86_400_000) / 60_000),
+        revision: mockSnapshot.revision ?? 1,
+        lastTickAt: now(),
+        lastRefreshAt: minsFromNow(-1),
+        lastRefreshDurationMs: 640,
+        recentDurationsMs: [520, 480, 610, 690, 540, 720, 590, 640, 505, 660, 580, 700],
+        lastActivityAt: now(),
+        accounts
+      } as MonitorStatus as T;
     }
     case 'switch_account': {
       const id = args.accountId as string;
@@ -525,6 +871,7 @@ async function mockInvoke<T>(command: string, args: Record<string, unknown>): Pr
       return mockNetwork() as T;
     case 'clear_network_history':
     case 'open_data_dir':
+    case 'open_codex_home':
     case 'report_client_error':
       return undefined as T;
     default:
@@ -540,7 +887,22 @@ export const tauri = {
   updateAccount: (id: string, patch: { label?: string; note?: string }) => invoke<VaultSnapshot>('update_account', { id, patch }),
   removeAccount: (id: string) => invoke<VaultSnapshot>('remove_account', { id }),
   refreshAccounts: (accountId?: string) => invoke<RefreshResult>('refresh_accounts', { accountId: accountId ?? null }),
-  switchAccount: (accountId: string) => invoke<SwitchResult>('switch_account', { accountId }),
+  preflightAccount: (accountId: string) => invoke<VaultSnapshot>('preflight_account', { accountId }),
+  switchAccount: (accountId: string, checkedAt?: string, fromId?: string | null) =>
+    invoke<SwitchResult>('switch_account', { accountId, checkedAt: checkedAt ?? '', fromId: fromId ?? null }),
+  monitorStatus: () => invoke<MonitorStatus>('monitor_status'),
+  quotaHistory: (accountId: string) => invoke<QuotaHistory>('quota_history', { accountId }),
+  fusionOverview: (rangeHours: number) => invoke<FusionOverview>('fusion_overview', { rangeHours }),
+  fusionSyncQuota: () => invoke<FusionQuotaSync>('fusion_sync_quota'),
+  backupExport: (passphrase?: string) => invoke<BackupExportResult>('backup_export', { passphrase: passphrase ?? null }),
+  backupPickFile: () => invoke<string | null>('backup_pick_file'),
+  backupImport: (text: string, passphrase?: string) =>
+    invoke<BackupImportResult>('backup_import', { passphrase: passphrase ?? null, text }),
+  backupPassphraseStatus: () => invoke<BackupPassphraseStatus>('backup_passphrase_status'),
+  backupClearPassphrase: () => invoke<void>('backup_clear_passphrase'),
+  backupSnapshots: () => invoke<BackupSnapshotInfo[]>('backup_snapshots'),
+  backupRestoreSnapshot: (name: string) => invoke<BackupImportResult>('backup_restore_snapshot', { name }),
+  syncLogin: (accountId: string) => invoke<AddResult | null>('sync_login', { accountId }),
   resumeAction: (id: string, action: 'resume' | 'dismiss') => invoke<{ snapshot: VaultSnapshot; prompt?: string }>('resume_action', { id, action }),
   updateSettings: (patch: Partial<Settings>) => invoke<VaultSnapshot>('update_settings', { patch }),
   totpCode: (accountId: string) => invoke<TotpCodeResult>('totp_code', { accountId }),
@@ -554,7 +916,13 @@ export const tauri = {
   networkProbe: () => invoke<NetworkHealthSnapshot>('network_probe'),
   clearNetworkHistory: () => invoke<void>('clear_network_history'),
   openDataDir: () => invoke<void>('open_data_dir'),
-  reportClientError: (message: string, stack?: string) => invoke<void>('report_client_error', { message, stack: stack ?? null })
+  openCodexHome: () => invoke<void>('open_codex_home'),
+  reportClientError: (message: string, stack?: string) => invoke<void>('report_client_error', { message, stack: stack ?? null }),
+  onSnapshot: (handler: (snapshot: VaultSnapshot) => void) => subscribe<VaultSnapshot>('vault://snapshot', handler),
+  onMonitor: (handler: (status: MonitorStatus) => void) => subscribe<MonitorStatus>('vault://monitor', handler),
+  onAutoSwitch: (handler: (outcome: AutoSwitchOutcome) => void) => subscribe<AutoSwitchOutcome>('vault://auto-switch', handler),
+  onNotify: (handler: (note: AppNotification) => void) => subscribe<AppNotification>('vault://notify', handler),
+  onSwitchProgress: (handler: (event: SwitchProgressEvent) => void) => subscribe<SwitchProgressEvent>('vault://switch-progress', handler)
 };
 
 export type VaultMetaAlias = VaultMeta;

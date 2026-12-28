@@ -104,34 +104,7 @@ impl LocalScanner {
             }
         };
         let info = describe_payload(&parsed.payload, &parsed.auth_mode);
-        let account_id_lower = info.account_id.as_ref().map(|s| s.to_lowercase());
-        let email_lower = info.email.as_ref().map(|s| s.to_lowercase());
-
-        let matched: Option<&StoredAccount> = if parsed.auth_mode == "api_key" {
-            existing.iter().find(|a| {
-                a.auth_mode == "api_key"
-                    && a.source_path
-                        .as_deref()
-                        .map(|sp| sp.eq_ignore_ascii_case(path))
-                        .unwrap_or(false)
-            })
-        } else {
-            let by_id = account_id_lower.as_ref().and_then(|needle| {
-                existing.iter().find(|a| {
-                    a.auth_mode == "oauth"
-                        && a.account_id.as_deref().map(|s| s.to_lowercase() == *needle).unwrap_or(false)
-                })
-            });
-            by_id.or_else(|| {
-                email_lower.as_ref().and_then(|needle| {
-                    existing.iter().find(|a| {
-                        a.auth_mode == "oauth"
-                            && a.email.as_deref().map(|s| s.to_lowercase() == *needle).unwrap_or(false)
-                            && (account_id_lower.is_none() || a.account_id.is_none())
-                    })
-                })
-            })
-        };
+        let matched: Option<&StoredAccount> = existing.iter().find(|a| crate::login::matches_identity(a, &info));
 
         candidate.auth_mode = parsed.auth_mode.clone();
         candidate.status = if matched.is_some() { "update".into() } else { "new".into() };

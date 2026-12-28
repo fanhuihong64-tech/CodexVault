@@ -1,4 +1,4 @@
-export type PageKey = 'overview' | 'accounts' | 'network' | 'diagnostics' | 'settings';
+export type PageKey = 'overview' | 'fusion' | 'accounts' | 'network' | 'diagnostics' | 'settings';
 
 export interface QuotaWindow {
   kind: string;
@@ -81,6 +81,7 @@ export interface Settings {
   lowQuotaThreshold: number;
   autoSwitchOnLowQuota: boolean;
   autoSwitchThreshold: number;
+  liveRefreshSecs: number;
   autoRenewTokens: boolean;
   autoCheckSubscription: boolean;
   autoRepairCodexNetwork: boolean;
@@ -152,12 +153,78 @@ export interface VaultMeta {
 }
 
 export interface VaultSnapshot {
+  revision?: number;
   accounts: AccountView[];
   settings: Settings;
   meta: VaultMeta;
   activeAccountId?: string;
   runtime?: RuntimeDetection;
   resumePoint?: ResumePoint;
+}
+
+export interface MonitorAccountStatus {
+  id: string;
+  name: string;
+  live: boolean;
+  inFlight: boolean;
+  lastAttemptAt?: string;
+  nextRefreshAt?: string;
+  intervalSecs?: number;
+  primaryRemaining?: number;
+  secondaryRemaining?: number;
+  lastError?: string;
+}
+
+export interface QuotaHistoryPoint {
+  at: string;
+  primary?: number;
+  secondary?: number;
+}
+
+export interface QuotaHistory {
+  accountId: string;
+  points: QuotaHistoryPoint[];
+  fetchedAt: string;
+}
+
+export interface MonitorStatus {
+  enabled: boolean;
+  running: boolean;
+  codexRunning: boolean;
+  activeAccountId?: string;
+  liveIntervalSecs: number;
+  intervalSecs: number;
+  tickCount: number;
+  revision: number;
+  lastTickAt?: string;
+  lastRefreshAt?: string;
+  lastRefreshDurationMs?: number;
+  recentDurationsMs?: number[];
+  lastActivityAt?: string;
+  lastError?: string;
+  accounts: MonitorAccountStatus[];
+}
+
+export interface AutoSwitchOutcome {
+  switched: boolean;
+  reason: string;
+  fromId?: string;
+  fromName?: string;
+  toId?: string;
+  toName?: string;
+  detail?: string;
+}
+
+export interface SwitchProgressEvent {
+  accountId: string;
+  accountName: string;
+  fromAccountId?: string;
+  fromAccountName?: string;
+  reason: string;
+  stage: string;
+  status: string;
+  detail?: string;
+  stages: SwitchStage[];
 }
 
 export interface LocalCandidate {
@@ -202,6 +269,7 @@ export interface RefreshResult {
   snapshot: VaultSnapshot;
   okCount: number;
   failedCount: number;
+  autoSwitch?: AutoSwitchOutcome;
 }
 
 export interface SwitchStage {
@@ -396,6 +464,204 @@ export interface RepairResult {
   envApplied: boolean;
   message: string;
   snapshot: VaultSnapshot;
+}
+
+export interface FusionTotals {
+  tokens: number;
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+  cacheHitRate: number;
+  sessions: number;
+  activeAccounts: number;
+}
+
+export interface FusionBucket {
+  start: string;
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+  total: number;
+  primaryUsed?: number;
+  secondaryUsed?: number;
+}
+
+export interface FusionAccount {
+  id: string;
+  name: string;
+  accountId?: string;
+  planType?: string;
+  tokens: number;
+  sessions: number;
+  lastActiveAt?: string;
+  primaryRemaining?: number;
+  secondaryRemaining?: number;
+  quotaFetchedAt?: string;
+  active: boolean;
+}
+
+export interface FusionShare {
+  key: string;
+  label: string;
+  tokens: number;
+  share: number;
+  detail?: string;
+}
+
+export interface FusionSession {
+  id: string;
+  title: string;
+  model?: string;
+  accountName?: string;
+  project?: string;
+  cwd?: string;
+  gitBranch?: string;
+  tokensUsed: number;
+  updatedAt?: string;
+  archived: boolean;
+  source?: string;
+}
+
+export interface FusionQuotaSample {
+  at: string;
+  accountId?: string;
+  primaryUsed?: number;
+  secondaryUsed?: number;
+  planType?: string;
+}
+
+export interface FusionBurn {
+  accountId?: string;
+  accountName?: string;
+  tokensPerHour?: number;
+  quotaPercentPerHour?: number;
+  primaryUsed?: number;
+  primaryRemaining?: number;
+  secondaryUsed?: number;
+  secondaryRemaining?: number;
+  windowMinutes?: number;
+  minutesToExhaustion?: number;
+  projectedAt?: string;
+  lastSampleAt?: string;
+  samples: FusionQuotaSample[];
+}
+
+export interface CodexConfigProfile {
+  present: boolean;
+  path: string;
+  model?: string;
+  reasoningEffort?: string;
+  sandboxMode?: string;
+  approvalPolicy?: string;
+  modelProvider?: string;
+  serviceTier?: string;
+  modelVerbosity?: string;
+  cliVersion?: string;
+  originator?: string;
+  mcpServers: string[];
+  pluginCount: number;
+  marketplaceCount: number;
+  warnings: string[];
+}
+
+export interface FusionSources {
+  threadsDb: boolean;
+  rolloutFiles: number;
+  usageEvents: number;
+  quotaSnapshots: number;
+  truncatedFiles: number;
+  lastRolloutAt?: string;
+}
+
+export interface FusionCalibration {
+  tokensPerPercent?: number;
+  estimatedTokensRemaining?: number;
+  samples: number;
+  confidence: number;
+}
+
+export interface FusionInsight {
+  key: string;
+  severity: 'info' | 'warn' | 'danger' | string;
+  title: string;
+  detail: string;
+}
+
+export interface FusionOverview {
+  rangeHours: number;
+  generatedAt: string;
+  totals: FusionTotals;
+  timeline: FusionBucket[];
+  accounts: FusionAccount[];
+  models: FusionShare[];
+  projects: FusionShare[];
+  sessions: FusionSession[];
+  burn: FusionBurn;
+  calibration: FusionCalibration;
+  insights: FusionInsight[];
+  config: CodexConfigProfile;
+  sources: FusionSources;
+}
+
+export interface FusionQuotaUpdate {
+  accountId: string;
+  accountName: string;
+  at: string;
+  planType?: string;
+  primaryUsed?: number;
+  secondaryUsed?: number;
+}
+
+export interface FusionQuotaSync {
+  checkedAt: string;
+  scanned: number;
+  snapshots: number;
+  lastSampleAt?: string;
+  updated: FusionQuotaUpdate[];
+}
+
+export interface BackupExportResult {
+  fileName: string;
+  count: number;
+  path?: string;
+}
+
+export interface RestoreAccountSummary {
+  id: string;
+  label: string;
+  email?: string;
+  authMode: string;
+  hasLogin?: boolean;
+  hasTotp?: boolean;
+  hasRefreshToken?: boolean;
+}
+
+export interface BackupImportResult {
+  snapshot: VaultSnapshot;
+  importedCount: number;
+  updatedCount: number;
+  addedAccounts: RestoreAccountSummary[];
+  updatedAccounts: RestoreAccountSummary[];
+}
+
+export interface BackupPassphraseStatus {
+  hasPassphrase: boolean;
+}
+
+export interface BackupSnapshotInfo {
+  name: string;
+  path: string;
+  createdAt: string;
+  sizeBytes: number;
+}
+
+export interface AppNotification {
+  tone: 'info' | 'success' | 'warn' | 'error' | string;
+  title: string;
+  detail: string;
+  at: string;
 }
 
 export interface ApiResult<T> {

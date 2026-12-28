@@ -130,6 +130,51 @@ export function NetworkPage({ network, capabilities, snapshot, probing, repairin
             <span>建议</span>
             <p>{probe?.advice || '启动本地代理并保持系统代理开启，CodexVault 会自动同步注入环境。'}</p>
           </div>
+          <div className="network-timeline">
+            <div className="network-timeline__head">
+              <span>近 {history?.windowMinutes ?? 60} 分钟链路健康</span>
+              <span className="mono">
+                {history ? `${history.total} 次探测 · ${Math.round((history.okRate || 0) * 100)}% 正常` : '等待探测'}
+              </span>
+            </div>
+            <div className="network-timeline__bars" role="img" aria-label="近 60 分钟链路健康时间轴">
+              {buckets.map((bucket) => {
+                const total = bucket.ok + bucket.warn + bucket.danger;
+                const segments = [
+                  { key: 'ok', value: bucket.ok },
+                  { key: 'warn', value: bucket.warn },
+                  { key: 'danger', value: bucket.danger }
+                ];
+                return (
+                  <span
+                    key={bucket.start}
+                    className={cn('network-bucket', total === 0 && 'is-empty')}
+                    title={`${formatDateTime(bucket.start)} · 正常 ${bucket.ok} / 警告 ${bucket.warn} / 异常 ${bucket.danger}`}
+                  >
+                    {segments.map((segment) =>
+                      segment.value > 0 ? (
+                        <i
+                          key={segment.key}
+                          className={`is-${segment.key}`}
+                          style={{ height: `${Math.max(8, (segment.value / maxBucket) * 90)}%` }}
+                        />
+                      ) : null
+                    )}
+                    {total === 0 ? <i className="is-idle" /> : null}
+                  </span>
+                );
+              })}
+            </div>
+            <div className="network-timeline__axis">
+              <span>-{history?.windowMinutes ?? 60} 分钟</span>
+              <span className="network-timeline__legend">
+                <em className="is-ok">正常</em>
+                <em className="is-warn">警告</em>
+                <em className="is-danger">异常</em>
+              </span>
+              <span>现在</span>
+            </div>
+          </div>
           <div className="network-status-card__foot">
             <span className="mono">{probe?.target || 'https://codex-cloud-backend.chatgpt.com/'}</span>
             <button type="button" className="btn btn--glass btn--sm" onClick={onProbe} disabled={probing}>
@@ -142,7 +187,7 @@ export function NetworkPage({ network, capabilities, snapshot, probing, repairin
           <div className="panel__head">
             <div>
               <span className="eyebrow">LAYERED ROUTE</span>
-              <h3>四层链路</h3>
+              <h3><Network size={16} /> 四层链路</h3>
             </div>
             <Pill tone={ok ? 'ok' : 'neutral'}>{ok ? '全链路通过' : '等待探测'}</Pill>
           </div>
@@ -191,7 +236,7 @@ export function NetworkPage({ network, capabilities, snapshot, probing, repairin
           <div className="panel__head">
             <div>
               <span className="eyebrow">PROXY STATE</span>
-              <h3>本地代理与环境同步</h3>
+              <h3><ShieldCheck size={16} /> 本地代理与环境同步</h3>
             </div>
             <Pill tone={userEnv?.applied ? 'ok' : 'warn'} dot>
               {userEnv?.applied ? '用户级环境已同步' : '等待同步'}
@@ -224,7 +269,7 @@ export function NetworkPage({ network, capabilities, snapshot, probing, repairin
           <div className="panel__head">
             <div>
               <span className="eyebrow">CODEX CAPABILITIES</span>
-              <h3>Codex 底层能力识别</h3>
+              <h3><Cpu size={16} /> Codex 底层能力识别</h3>
             </div>
             <button type="button" className="btn btn--ghost btn--sm" onClick={onRefreshCaps} disabled={refreshingCaps}>
               <RotateCw size={13} className={cn(refreshingCaps && 'spin')} />
@@ -274,7 +319,7 @@ export function NetworkPage({ network, capabilities, snapshot, probing, repairin
           <div className="panel__head">
             <div>
               <span className="eyebrow">NETWORK HISTORY · 60 MIN</span>
-              <h3>链路脉冲</h3>
+              <h3><Activity size={16} /> 链路脉冲</h3>
             </div>
             <div className="history-summary">
               <Pill tone={history && history.okRate > 0.9 ? 'ok' : 'warn'}>{history ? Math.round(history.okRate * 100) + '% 健康' : '—'}</Pill>
@@ -310,7 +355,7 @@ export function NetworkPage({ network, capabilities, snapshot, probing, repairin
           <div className="panel__head">
             <div>
               <span className="eyebrow">DURABLE WS HEALTH</span>
-              <h3>重连观测</h3>
+              <h3><RotateCw size={16} /> 重连观测</h3>
             </div>
             <Pill tone={probe?.codex.reconnectActive ? 'danger' : 'ok'} dot>
               {probe?.codex.reconnectActive ? '仍在重连' : '连接稳定'}

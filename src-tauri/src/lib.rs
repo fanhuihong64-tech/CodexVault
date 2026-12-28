@@ -1,14 +1,24 @@
+pub mod autostart;
+pub mod backup;
 pub mod capabilities;
 pub mod codex_home;
 pub mod credential;
 pub mod diagnostics;
 pub mod dpapi;
+pub mod fusion;
+pub mod instance;
 pub mod jwt;
+mod login;
+mod maintenance;
 pub mod model;
+mod refresh;
+mod switching;
 pub mod netutil;
 pub mod openai;
 pub mod process;
+pub mod proxy_guard;
 pub mod quota;
+pub mod quota_history;
 pub mod scanner;
 pub mod service;
 pub mod store;
@@ -16,12 +26,114 @@ pub mod totp;
 pub mod util;
 
 use service::AppState;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::Manager;
+
+/// Set when the user explicitly quits (tray menu), so the close handler lets the
+/// window close instead of hiding to tray.
+static QUITTING: AtomicBool = AtomicBool::new(false);
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let show = MenuItem::with_id(app, "show", "显示主窗口", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出 CodexVault", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("CodexVault")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main(app),
+            "quit" => {
+                QUITTING.store(true, Ordering::SeqCst);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let tray = builder.build(app)?;
+    // Dropping a TrayIcon removes it; keep it alive for the process lifetime.
+    Box::leak(Box::new(tray));
+    Ok(())
+}
 
 pub fn run() {
+    if !instance::acquire() {
+        instance::focus_existing();
+        return;
+    }
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
+        .setup(|app| {
+            if let Err(err) = setup_tray(app) {
+                eprintln!("CodexVault: 无法创建系统托盘：{err}");
+            }
+            maintenance::start(app.handle().clone());
+            // Launched by the autostart entry: stay in the tray when configured.
+            if std::env::args().any(|arg| arg == "--autostart") {
+                let close_to_tray = app
+                    .state::<AppState>()
+                    .store
+                    .lock()
+                    .map(|store| store.settings.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray {
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.hide();
+                    }
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if QUITTING.load(Ordering::SeqCst) {
+                    return;
+                }
+                let close_to_tray = window
+                    .app_handle()
+                    .state::<AppState>()
+                    .store
+                    .lock()
+                    .map(|store| store.settings.close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             service::get_snapshot,
+            maintenance::monitor_status,
+            maintenance::quota_history,
+            fusion::fusion_overview,
+            fusion::fusion_sync_quota,
+            login::sync_login,
+            service::preflight_account,
             service::scan_local,
             service::import_local,
             service::add_credential,
@@ -42,7 +154,15 @@ pub fn run() {
             service::network_probe,
             service::clear_network_history,
             service::open_data_dir,
+            service::open_codex_home,
             service::report_client_error,
+            backup::backup_export,
+            backup::backup_pick_file,
+            backup::backup_import,
+            backup::backup_passphrase_status,
+            backup::backup_clear_passphrase,
+            backup::backup_snapshots,
+            backup::backup_restore_snapshot,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CodexVault");

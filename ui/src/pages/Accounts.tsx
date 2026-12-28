@@ -1,11 +1,15 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, ArrowUpRight, Check, CircleDollarSign, Clock3, Plus, RefreshCw, Search, ShieldAlert, Sparkles, UserRound, Wrench } from 'lucide-react';
-import type { AccountView, VaultSnapshot } from '../types';
+import type { AccountView, MonitorAccountStatus, MonitorStatus, QuotaHistory, VaultSnapshot } from '../types';
 import { accountName, accountStatusLabel, cn, formatDate, initials, planLabel, relativeTime, sourceLabel } from '../lib';
 import { EmptyState, GlowCard, Gauge, Pill, SectionHead } from '../components/Glass';
+import { QuotaTrend, refreshDueText } from '../components/Live';
+import { tauri } from '../api';
 
 interface Props {
   snapshot: VaultSnapshot;
+  monitor: MonitorStatus | null;
+  clock: number;
   refreshingIds: Set<string>;
   refreshingAll: boolean;
   switchingId: string | null;
@@ -23,6 +27,9 @@ function AccountCard({
   active,
   refreshing,
   switching,
+  lane,
+  history,
+  now,
   onRefresh,
   onSelect,
   onSwitch
@@ -31,6 +38,9 @@ function AccountCard({
   active: boolean;
   refreshing: boolean;
   switching: boolean;
+  lane: MonitorAccountStatus | null;
+  history: QuotaHistory | null;
+  now: number;
   onRefresh: () => void;
   onSelect: () => void;
   onSwitch: () => void;
@@ -74,6 +84,7 @@ function AccountCard({
               sublabel={primary?.resetsAt ? relativeTime(primary.resetsAt) + '重置' : '待同步'}
               size="md"
               tone={(primary?.remainingPercent ?? 0) <= 15 ? 'amber' : 'cyan'}
+              live={Boolean(lane?.live)}
             />
             <Gauge
               value={secondary?.remainingPercent ?? 0}
@@ -81,9 +92,21 @@ function AccountCard({
               sublabel={secondary?.resetsAt ? relativeTime(secondary.resetsAt) + '重置' : '待同步'}
               size="md"
               tone={(secondary?.remainingPercent ?? 0) <= 15 ? 'amber' : 'violet'}
+              live={Boolean(lane?.live)}
             />
           </div>
         )}
+
+        {account.note ? <p className="account-card__note">{account.note}</p> : null}
+
+        {history && history.points.length > 1 ? (
+          <div className="account-card__trend">
+            <QuotaTrend history={history} compact tone={account.lowQuota ? 'amber' : 'cyan'} />
+            <span className="account-card__trend-label">
+              额度走势 · {history.points.length} 次刷新
+            </span>
+          </div>
+        ) : null}
 
         <div className="account-card__meta">
           <div>
@@ -95,8 +118,10 @@ function AccountCard({
             <strong className={account.status === 'ok' ? 'is-ok' : account.status === 'reauth' ? 'is-danger' : 'is-warn'}>{accountStatusLabel(account.status)}</strong>
           </div>
           <div>
-            <span>最近同步</span>
-            <strong>{account.lastSyncedAt ? relativeTime(account.lastSyncedAt) : '尚未同步'}</strong>
+            <span>下次刷新</span>
+            <strong>
+              {lane?.inFlight ? '同步中…' : lane?.nextRefreshAt ? refreshDueText(lane.nextRefreshAt, now) : lane?.live ? '快车道' : '—'}
+            </strong>
           </div>
           <div>
             <span>来源</span>
@@ -135,9 +160,35 @@ function AccountCard({
   );
 }
 
-export function AccountsPage({ snapshot, refreshingIds, refreshingAll, switchingId, onRefreshOne, onRefreshAll, onAdd, onSelect, onSwitch }: Props) {
+export function AccountsPage({ snapshot, monitor, clock, refreshingIds, refreshingAll, switchingId, onRefreshOne, onRefreshAll, onAdd, onSelect, onSwitch }: Props) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Filter>('all');
+  const [histories, setHistories] = useState<Record<string, QuotaHistory>>({});
+  const historyKey = snapshot.accounts.map((a) => `${a.id}:${a.lastSyncedAt ?? ''}`).join('|');
+
+  useEffect(() => {
+    let cancelled = false;
+    const targets = snapshot.accounts.filter((a) => a.authMode === 'oauth').slice(0, 12);
+    void Promise.all(
+      targets.map((account) =>
+        tauri
+          .quotaHistory(account.id)
+          .then((history) => [account.id, history] as const)
+          .catch(() => null)
+      )
+    ).then((results) => {
+      if (cancelled) return;
+      const next: Record<string, QuotaHistory> = {};
+      for (const result of results) {
+        if (result) next[result[0]] = result[1];
+      }
+      setHistories(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyKey]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -221,6 +272,9 @@ export function AccountsPage({ snapshot, refreshingIds, refreshingAll, switching
               active={account.id === snapshot.activeAccountId}
               refreshing={refreshingIds.has(account.id) || refreshingAll}
               switching={switchingId === account.id}
+              lane={monitor?.accounts.find((a) => a.id === account.id) || null}
+              history={histories[account.id] || null}
+              now={clock}
               onRefresh={() => onRefreshOne(account.id)}
               onSelect={() => onSelect(account.id)}
               onSwitch={() => onSwitch(account.id)}

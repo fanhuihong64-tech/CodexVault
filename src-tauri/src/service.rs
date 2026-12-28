@@ -2,11 +2,11 @@ use crate::capabilities;
 use crate::codex_home;
 use crate::credential;
 use crate::diagnostics;
+use crate::fusion::FusionCache;
 use crate::model::*;
 use crate::netutil;
-use crate::openai::{AuthTokens, OpenAIClient, OpenAiError};
+use crate::maintenance::{self, Maintenance};
 use crate::process;
-use crate::quota;
 use crate::scanner::{CandidatePayload, LocalScanner};
 use crate::store::{AccountPatch, VaultStore};
 use crate::totp;
@@ -20,10 +20,12 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0";
 const DEFAULT_BACKEND_URL: &str = "https://codex-cloud-backend.chatgpt.com/";
 
 pub struct AppState {
+    pub maintenance: Maintenance,
+    pub fusion: Mutex<FusionCache>,
     pub store: Mutex<VaultStore>,
     pub scanner: Mutex<LocalScanner>,
     pub data_dir: PathBuf,
@@ -39,13 +41,21 @@ impl AppState {
         store.load();
         let capabilities = capabilities::detect_codex_capabilities();
         let history = load_history(&data_dir);
-        Self {
+        let state = Self {
+            maintenance: Maintenance::new(),
+            fusion: Mutex::new(FusionCache::load(&data_dir)),
             store: Mutex::new(store),
             scanner: Mutex::new(LocalScanner::new()),
             data_dir,
             capabilities: Mutex::new(capabilities),
             network_history: Mutex::new(history),
-        }
+        };
+        // Keep Start Menu / Store launches of Codex on the same proxy env.
+        sync_user_env_inner(&state);
+        // Re-apply the autostart entry so it follows the current executable.
+        let launch_at_login = state.store.lock().unwrap().settings.launch_at_login;
+        let _ = crate::autostart::apply(launch_at_login);
+        state
     }
 }
 
@@ -77,7 +87,7 @@ fn user_env_state_path(state: &AppState) -> PathBuf {
     state.data_dir.join("logs").join("user-proxy-env.json")
 }
 
-fn display_name(account: &StoredAccount) -> String {
+pub(crate) fn display_name(account: &StoredAccount) -> String {
     if !account.label.trim().is_empty() {
         return account.label.trim().to_string();
     }
@@ -90,18 +100,7 @@ fn display_name(account: &StoredAccount) -> String {
     "未命名账户".into()
 }
 
-fn friendly_openai_error(err: &OpenAiError) -> String {
-    match err.code.as_str() {
-        "auth" => "凭证无效或已过期，请重新登录 Codex 后同步。".into(),
-        "network" => "无法连接 OpenAI，请检查网络或系统代理后重试。".into(),
-        "timeout" => "连接 OpenAI 超时，请检查网络或切换代理节点后重试。".into(),
-        "rate_limit" => "OpenAI 接口暂时限流，请稍后重试。".into(),
-        "server" => "OpenAI 服务暂时不可用，请稍后重试。".into(),
-        _ => err.message.clone(),
-    }
-}
-
-fn active_quota_status(account: &StoredAccount) -> String {
+pub(crate) fn active_quota_status(account: &StoredAccount) -> String {
     if account.auth_mode != "oauth" {
         return "ok".into();
     }
@@ -115,38 +114,25 @@ fn active_quota_status(account: &StoredAccount) -> String {
     }
 }
 
-fn detect_runtime(store: &VaultStore) -> RuntimeDetection {
+fn detect_runtime(store: &VaultStore, history: &HistorySummary) -> RuntimeDetection {
     let codex_home = codex_home::resolve_shared_codex_home();
     let auth_path = codex_home::resolve_shared_auth_path();
-    let inspection = codex_home::inspect_history(&codex_home);
     let auth_file_present = auth_path.is_file();
+    let mut auth_matches_active = false;
+    let active = store.active_account_id.as_ref().and_then(|id| store.get_account(id));
     let mut local_auth_email = None;
     let mut local_auth_account_id = None;
     if auth_file_present {
         if let Ok(raw) = fs::read_to_string(&auth_path) {
             if let Ok(parsed) = credential::parse_auth_json(&raw) {
                 let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
+                auth_matches_active = active.as_ref().is_some_and(|a| crate::login::matches_identity(a, &meta));
                 local_auth_email = meta.email;
                 local_auth_account_id = meta.account_id;
             }
         }
     }
-    let active = store.active_account_id.as_ref().and_then(|id| store.get_account(id));
     let active_account_name = active.as_ref().map(display_name);
-    let auth_matches_active = match &active {
-        Some(acc) => {
-            let local_id = local_auth_account_id.as_deref().map(|s| s.to_lowercase());
-            let acc_id = acc.account_id.as_deref().map(|s| s.to_lowercase());
-            if let (Some(a), Some(b)) = (local_id, acc_id) {
-                a == b
-            } else {
-                let local_email = local_auth_email.as_deref().map(|s| s.to_lowercase());
-                let acc_email = acc.email.as_deref().map(|s| s.to_lowercase());
-                matches!((local_email, acc_email), (Some(a), Some(b)) if a == b)
-            }
-        }
-        None => false,
-    };
     let (token_usable, refresh_token_present) = match &active {
         Some(acc) => match store.decrypt_secret(acc) {
             Ok(secret) => {
@@ -186,18 +172,21 @@ fn detect_runtime(store: &VaultStore) -> RuntimeDetection {
         token_usable,
         refresh_token_present,
         active_quota_status: active.as_ref().map(active_quota_status).unwrap_or_else(|| "unknown".into()),
-        history_state: if inspection.summary.thread_database_present { "ready".into() } else { "partial".into() },
-        session_files: inspection.summary.session_files,
-        archived_files: inspection.summary.archived_files,
+        history_state: if history.thread_database_present { "ready".into() } else { "partial".into() },
+        session_files: history.session_files,
+        archived_files: history.archived_files,
         codex_process_running: processes.running,
         process_names: processes.names,
         issues,
     }
 }
 
-fn snapshot_from_store(store: &VaultStore) -> VaultSnapshot {
+pub(crate) fn snapshot_from_store(store: &VaultStore) -> VaultSnapshot {
     let inspection = codex_home::inspect_history(&codex_home::resolve_shared_codex_home());
+    static REVISION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     VaultSnapshot {
+        revision: REVISION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        runtime: Some(detect_runtime(store, &inspection.summary)),
         accounts: store.accounts.iter().map(|a| store.to_view(a)).collect(),
         settings: store.settings.clone(),
         meta: VaultMeta {
@@ -211,7 +200,6 @@ fn snapshot_from_store(store: &VaultStore) -> VaultSnapshot {
             load_warning: store.load_warning.clone(),
         },
         active_account_id: store.active_account_id.clone(),
-        runtime: Some(detect_runtime(store)),
         resume_point: store.resume_point.clone(),
     }
 }
@@ -238,7 +226,7 @@ fn sync_user_env_inner(state: &AppState) {
     }
 }
 
-fn child_env_for_proxy(proxy: Option<&netutil::SystemProxyInfo>) -> (BTreeMap<String, String>, bool) {
+pub(crate) fn child_env_for_proxy(proxy: Option<&netutil::SystemProxyInfo>) -> (BTreeMap<String, String>, bool) {
     match proxy {
         Some(info) => {
             let (env, applied, _) = capabilities::codex_child_env(Some(&info.url), &info.bypass);
@@ -252,7 +240,7 @@ fn parse_credential_for_raw(raw: &str) -> Result<credential::ParsedCredential, S
     credential::parse_auth_json(raw)
 }
 
-fn upsert_from_parsed(
+pub(crate) fn upsert_from_parsed(
     store: &mut VaultStore,
     parsed: credential::ParsedCredential,
     source: &str,
@@ -262,30 +250,20 @@ fn upsert_from_parsed(
     existing_id: Option<&str>,
 ) -> Result<AddResult, String> {
     let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
-    let cipher = store.encrypt_secret(&parsed.payload)?;
     let now = util::now_iso();
-    let existing = existing_id
-        .and_then(|id| store.get_account(id))
-        .or_else(|| {
-            meta.account_id.as_deref().and_then(|id| {
-                let lower = id.to_lowercase();
-                store
-                    .accounts
-                    .iter()
-                    .find(|a| a.auth_mode == "oauth" && a.account_id.as_deref().map(|v| v.to_lowercase() == lower).unwrap_or(false))
-                    .cloned()
-            })
-        })
-        .or_else(|| {
-            meta.email.as_deref().and_then(|email| {
-                let lower = email.to_lowercase();
-                store
-                    .accounts
-                    .iter()
-                    .find(|a| a.auth_mode == "oauth" && a.email.as_deref().map(|v| v.to_lowercase() == lower).unwrap_or(false))
-                    .cloned()
-            })
-        });
+    let existing = existing_id.and_then(|id| store.get_account(id)).or_else(|| {
+        store.accounts.iter().find(|a| crate::login::matches_identity(a, &meta)).cloned()
+    });
+    let mut payload = parsed.payload;
+    if let Some(old) = &existing {
+        if !crate::login::matches_identity(old, &meta) {
+            return Err("登录身份不匹配，请重新选择账户。".into());
+        }
+        if let Ok(previous) = store.decrypt_secret(old) {
+            payload.login = previous.login;
+        }
+    }
+    let cipher = store.encrypt_secret(&payload)?;
     let action = if existing.is_some() { "updated" } else { "created" };
     let mut account = if let Some(old) = existing {
         old
@@ -327,7 +305,8 @@ fn upsert_from_parsed(
     if let Some(v) = note {
         account.note = v.to_string();
     }
-    account.last_refreshed_at = parsed.last_refresh.clone().or(account.last_refreshed_at);
+    account.last_refreshed_at = parsed.last_refresh;
+    account.last_synced_at = None;
     account.secret_cipher = Some(cipher);
     account.status = "idle".into();
     account.status_code = None;
@@ -341,132 +320,13 @@ fn upsert_from_parsed(
     })
 }
 
-async fn refresh_account_by_id(state: &AppState, account_id: &str) -> Result<(), String> {
-    let account = {
-        let store = state.store.lock().unwrap();
-        store
-            .get_account(account_id)
-            .ok_or_else(|| "账户不存在或已被移除。".to_string())?
-    };
-    if account.auth_mode != "oauth" {
-        return Ok(());
-    }
-    let mut secret = {
-        let store = state.store.lock().unwrap();
-        store.decrypt_secret(&account)?
-    };
-    let client = OpenAIClient;
-    let mut refreshed = false;
-    let mut refresh_error: Option<String> = None;
-
-    let expiry = crate::jwt::token_expiry_ms(secret.access_token.as_deref());
-    let needs_refresh = secret.access_token.is_none()
-        || expiry.map(|e| e <= util::now_ms() + 60_000).unwrap_or(false);
-    if needs_refresh {
-        if let Some(refresh_token) = secret.refresh_token.as_deref().filter(|s| !s.trim().is_empty()) {
-            match client.refresh_tokens(refresh_token).await {
-                Ok(tokens) => {
-                    secret.access_token = Some(tokens.access_token);
-                    if let Some(rt) = tokens.refresh_token {
-                        secret.refresh_token = Some(rt);
-                    }
-                    if let Some(idt) = tokens.id_token {
-                        secret.id_token = Some(idt);
-                    }
-                    refreshed = true;
-                }
-                Err(err) => {
-                    refresh_error = Some(friendly_openai_error(&err));
-                }
-            }
-        }
-    }
-
-    let access = match secret.access_token.clone() {
-        Some(a) if !a.trim().is_empty() => a,
-        _ => {
-            let message = refresh_error.unwrap_or_else(|| "凭证缺少访问令牌，请重新登录 Codex 后同步。".into());
-            return store_refresh_failure(state, account_id, &message, "auth");
-        }
-    };
-    let account_id_header = account.account_id.clone().or_else(|| secret.account_id.clone());
-    let tokens = AuthTokens { access_token: access, account_id: account_id_header };
-
-    let usage_raw = match client.fetch_usage(&tokens).await {
-        Ok(v) => v,
-        Err(err) => {
-            let message = friendly_openai_error(&err);
-            let code = match err.code.as_str() {
-                "auth" => "auth",
-                "network" | "timeout" => "network",
-                _ => "unknown",
-            };
-            return store_refresh_failure(state, account_id, &message, code);
-        }
-    };
-    let fetched_at = util::now_iso();
-    let quota_snapshot = match quota::normalize_usage_response(&usage_raw, &fetched_at) {
-        Ok(q) => q,
-        Err(err) => return store_refresh_failure(state, account_id, &err, "unknown"),
-    };
-    let mut subscription = account.subscription.clone();
-    let mut plan_type = account.plan_type.clone().or(quota_snapshot.plan_type.clone());
-    if let Ok(check_raw) = client.fetch_accounts_check(&tokens).await {
-        let parsed = quota::parse_account_check(&check_raw, tokens.account_id.as_deref(), &util::now_iso());
-        if let Some(sub) = parsed.subscription {
-            subscription = Some(sub);
-        }
-        if let Some(plan) = parsed.plan_type {
-            plan_type = Some(plan);
-        }
-    }
-    let meta = credential::describe_payload(&secret, "oauth");
-
-    {
-        let mut store = state.store.lock().unwrap();
-        let mut next = account.clone();
-        next.email = meta.email.clone().or(next.email);
-        next.name = meta.name.clone().or(next.name);
-        next.account_id = meta.account_id.clone().or(next.account_id);
-        next.user_id = meta.user_id.clone().or(next.user_id);
-        next.token_hint = meta.token_hint.clone();
-        next.has_refresh_token = meta.has_refresh_token;
-        next.token_expires_at = meta.token_expires_at.clone();
-        next.plan_type = plan_type;
-        next.quota = Some(quota_snapshot);
-        next.subscription = subscription;
-        next.status = "ok".into();
-        next.status_code = None;
-        next.status_message = None;
-        next.last_synced_at = Some(fetched_at.clone());
-        if refreshed {
-            next.last_refreshed_at = Some(fetched_at.clone());
-        }
-        next.secret_cipher = Some(store.encrypt_secret(&secret)?);
-        store.save_account(next)?;
-    }
-    Ok(())
-}
-
-fn store_refresh_failure(state: &AppState, account_id: &str, message: &str, code: &str) -> Result<(), String> {
-    let mut store = state.store.lock().unwrap();
-    let mut next = store.get_account(account_id).ok_or_else(|| "账户不存在或已被移除。".to_string())?;
-    next.status = if code == "auth" { "reauth".into() } else { "error".into() };
-    next.status_code = Some(code.to_string());
-    next.status_message = Some(message.to_string());
-    next.last_synced_at = Some(util::now_iso());
-    let _ = store.save_account(next);
-    Err(message.to_string())
-}
-
 // ---------------------------------------------------------------------------
 // Tauri commands
 // ---------------------------------------------------------------------------
 
 #[tauri::command]
-pub fn get_snapshot(state: tauri::State<'_, AppState>) -> VaultSnapshot {
-    sync_user_env_inner(&state);
-    get_snapshot_inner(&state)
+pub async fn get_snapshot(state: tauri::State<'_, AppState>) -> Result<VaultSnapshot, String> {
+    Ok(get_snapshot_inner(&state))
 }
 
 #[tauri::command]
@@ -478,6 +338,7 @@ pub fn scan_local(state: tauri::State<'_, AppState>) -> ScanResult {
 
 #[tauri::command]
 pub fn import_local(state: tauri::State<'_, AppState>, candidate_id: String) -> Result<AddResult, String> {
+    let _operation = state.maintenance.operation()?;
     let payload: CandidatePayload = {
         let scanner = state.scanner.lock().unwrap();
         scanner
@@ -499,6 +360,7 @@ pub fn import_local(state: tauri::State<'_, AppState>, candidate_id: String) -> 
 
 #[tauri::command]
 pub fn add_credential(state: tauri::State<'_, AppState>, input: AddCredentialInput) -> Result<AddResult, String> {
+    let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     match input {
         AddCredentialInput::AuthJson { raw, label, note } => {
@@ -554,7 +416,11 @@ pub fn update_account(state: tauri::State<'_, AppState>, id: String, patch: Valu
 
 #[tauri::command]
 pub fn remove_account(state: tauri::State<'_, AppState>, id: String) -> Result<VaultSnapshot, String> {
+    let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
+    if store.active_account_id.as_deref() == Some(&id) {
+        return Err("请先切换到其他账户，再移除当前账户。".into());
+    }
     if !store.remove_account(&id)? {
         return Err("账户不存在或已被移除。".into());
     }
@@ -562,202 +428,33 @@ pub fn remove_account(state: tauri::State<'_, AppState>, id: String) -> Result<V
 }
 
 #[tauri::command]
-pub async fn refresh_accounts(state: tauri::State<'_, AppState>, account_id: Option<String>) -> Result<RefreshResult, String> {
-    let ids: Vec<String> = {
-        let store = state.store.lock().unwrap();
-        match account_id {
-            Some(id) => vec![id],
-            None => store.accounts.iter().map(|a| a.id.clone()).collect(),
-        }
-    };
-    let mut ok_count = 0u32;
-    let mut failed_count = 0u32;
-    for id in ids {
-        match refresh_account_by_id(&state, &id).await {
-            Ok(()) => ok_count += 1,
-            Err(_) => failed_count += 1,
-        }
-    }
-    let snapshot = get_snapshot_inner(&state);
-    Ok(RefreshResult {
-        snapshot,
-        ok_count,
-        failed_count,
-        auto_switch: None,
-    })
-}
-
-fn task_checkpoint_for_store() -> TaskCheckpoint {
-    let codex_home = codex_home::resolve_shared_codex_home();
-    let inspection = codex_home::inspect_history(&codex_home);
-    codex_home::read_task_checkpoint(
-        &codex_home,
-        inspection.summary.session_files,
-        inspection.summary.archived_files,
-    )
+pub async fn refresh_accounts(
+    app: tauri::AppHandle,
+    account_id: Option<String>,
+) -> Result<RefreshResult, String> {
+    maintenance::refresh_accounts(&app, account_id).await
 }
 
 #[tauri::command]
-pub async fn switch_account(state: tauri::State<'_, AppState>, account_id: String) -> Result<SwitchResult, String> {
-    let _ = refresh_account_by_id(&state, &account_id).await;
-    let now = util::now_iso();
-    let (from_id, from_name, target, secret, history_before, task, was_running, closed, preferred_path, proxy) = {
-        let store = state.store.lock().unwrap();
-        let target = store
-            .get_account(&account_id)
-            .ok_or_else(|| "账户不存在或已被移除。".to_string())?;
-        if target.auth_mode != "oauth" {
-            return Err("API Key 凭证仅支持保存，不能切换为 Codex 登录账户。".into());
-        }
-        if target.status == "reauth" || (target.status == "error" && target.status_code.as_deref() == Some("auth")) {
-            return Err(target.status_message.clone().unwrap_or_else(|| "目标账户凭证已失效，请重新登录。".into()));
-        }
-        let secret = store.decrypt_secret(&target)?;
-        if secret.access_token.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
-            return Err("目标账户缺少访问令牌，请重新登录。".into());
-        }
-        let from_id = store.active_account_id.clone();
-        let from_name = from_id.as_ref().and_then(|id| store.get_account(id)).map(|a| display_name(&a));
-        let codex_home = codex_home::resolve_shared_codex_home();
-        let history_before = codex_home::inspect_history(&codex_home);
-        let task = task_checkpoint_for_store();
-        let detection = process::detect_codex_processes();
-        let was_running = detection.running;
-        let mut closed = 0u32;
-        let mut preferred_path = None;
-        if was_running {
-            let result = process::close_codex_processes(&detection.processes);
-            closed = result.closed;
-            if result.failed > 0 {
-                return Err(format!("Codex 仍有 {} 个进程未能关闭，请手动退出后重试。", result.failed));
-            }
-            preferred_path = result.paths.first().cloned();
-        }
-        let proxy = netutil::detect_system_proxy();
-        (from_id, from_name, target, secret, history_before, task, was_running, closed, preferred_path, proxy)
-    };
+pub async fn preflight_account(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+) -> Result<VaultSnapshot, String> {
+    maintenance::preflight(&state, &account_id).await?;
+    let snapshot = get_snapshot_inner(&state);
+    let _ = tauri::Emitter::emit(&app, maintenance::EVENT_SNAPSHOT, &snapshot);
+    Ok(snapshot)
+}
 
-    let auth_path = codex_home::resolve_shared_auth_path();
-    let base_raw = fs::read_to_string(&auth_path).ok();
-    let base_json: Option<Value> = base_raw.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok());
-    let last_refresh = target.last_refreshed_at.clone().unwrap_or_else(|| now.clone());
-    let content = codex_home::serialize_codex_auth(&secret, target.account_id.as_deref(), &last_refresh, base_json.as_ref());
-    codex_home::atomic_write_codex_file(&auth_path, &content).map_err(|e| format!("写入 Codex auth.json 失败：{}", e))?;
-
-    let to_name = display_name(&target);
-    let task_title = if task.title.trim().is_empty() { "继续上次 Codex 会话".to_string() } else { task.title.clone() };
-    let prompt = codex_home::build_resume_prompt(&task_title, task.cwd.as_deref(), from_name.as_deref(), &to_name);
-    let resume = ResumePoint {
-        id: util::new_uuid(),
-        created_at: now.clone(),
-        status: "pending".into(),
-        from_account_id: from_id.clone(),
-        from_account_name: from_name.clone(),
-        to_account_id: target.id.clone(),
-        to_account_name: to_name.clone(),
-        task: task.clone(),
-        prompt: prompt.clone(),
-    };
-
-    let mut launch_error: Option<String> = None;
-    let mut relaunched = false;
-    let mut launched_path: Option<String> = None;
-    if was_running {
-        let (child_env, applied) = child_env_for_proxy(proxy.as_ref());
-        let launch = process::launch_codex_app(
-            preferred_path.as_deref(),
-            if applied { Some(&child_env) } else { None },
-        );
-        if launch.launched {
-            relaunched = true;
-            launched_path = launch.path;
-        } else {
-            launch_error = launch.error;
-        }
-    }
-
-    let (snapshot, runtime, history_after) = {
-        let mut store = state.store.lock().unwrap();
-        store.set_active_account_id(Some(target.id.clone()))?;
-        store.set_resume_point(Some(resume.clone()))?;
-        let snapshot = snapshot_from_store(&store);
-        let runtime = snapshot.runtime.clone().unwrap_or_default();
-        let history_after = codex_home::inspect_history(&codex_home::resolve_shared_codex_home());
-        (snapshot, runtime, history_after)
-    };
-    let history_unchanged = codex_home::history_equals(&history_before, &history_after);
-    let mut warnings = Vec::new();
-    if let Some(err) = launch_error {
-        warnings.push(format!("Codex 未能自动重新打开：{}", err));
-    }
-    let stages = vec![
-        SwitchStage { key: "prepare".into(), label: "准备目标账户".into(), status: "done".into(), detail: Some("凭证有效".into()) },
-        SwitchStage { key: "capture".into(), label: "保护当前登录".into(), status: "done".into(), detail: Some("保留当前本机 auth.json 字段".into()) },
-        SwitchStage { key: "checkpoint".into(), label: "记录任务断点".into(), status: "done".into(), detail: Some(task_title.clone()) },
-        SwitchStage {
-            key: "close".into(),
-            label: "关闭 Codex".into(),
-            status: if was_running { "done".into() } else { "skipped".into() },
-            detail: Some(if was_running { format!("已关闭 {} 个进程", closed) } else { "Codex 未运行".into() }),
-        },
-        SwitchStage { key: "write".into(), label: "写入 auth.json".into(), status: "done".into(), detail: Some(auth_path.to_string_lossy().to_string()) },
-        SwitchStage { key: "verify".into(), label: "校验登录".into(), status: "done".into(), detail: Some(if runtime.auth_matches_active { "本机登录已匹配".into() } else { "已写入，等待 Codex 读取".into() }) },
-        SwitchStage {
-            key: "relaunch".into(),
-            label: "重开 Codex".into(),
-            status: if relaunched { "done".into() } else if was_running { "failed".into() } else { "skipped".into() },
-            detail: launched_path.clone().or_else(|| Some(if was_running { "未重新打开".into() } else { "无需重开".into() })),
-        },
-        SwitchStage { key: "resume".into(), label: "生成续接指令".into(), status: "done".into(), detail: Some("已保存任务断点".into()) },
-    ];
-    let checks = vec![
-        SwitchCheck { id: "credential".into(), label: "目标凭证有效".into(), status: "pass".into(), detail: "已刷新或仍处于有效期内".into() },
-        SwitchCheck {
-            id: "history".into(),
-            label: "历史完整性".into(),
-            status: if history_unchanged { "pass".into() } else { "warn".into() },
-            detail: if history_unchanged { "会话与索引未发生变动".into() } else { "检测到历史文件发生变化".into() },
-        },
-        SwitchCheck {
-            id: "auth".into(),
-            label: "本机登录".into(),
-            status: if runtime.auth_matches_active { "pass".into() } else { "warn".into() },
-            detail: if runtime.auth_matches_active { "auth.json 与目标账户一致".into() } else { "等待 Codex 重新读取".into() },
-        },
-        SwitchCheck {
-            id: "network".into(),
-            label: "代理环境".into(),
-            status: if proxy.is_some() { "pass".into() } else { "warn".into() },
-            detail: proxy.as_ref().map(|p| format!("已同步 {}", p.url)).unwrap_or_else(|| "当前未检测到系统代理".into()),
-        },
-    ];
-    Ok(SwitchResult {
-        snapshot,
-        account_id: target.id.clone(),
-        switched_at: now,
-        refresh_error: None,
-        backup: "preserved".into(),
-        history: SwitchHistoryResult {
-            summary: history_after.summary.clone(),
-            preserved_count: history_after.summary.session_files + history_after.summary.archived_files,
-            history_unchanged,
-        },
-        stages,
-        checks,
-        runtime,
-        resume_point: Some(resume),
-        reason: "manual".into(),
-        target_quota: active_quota_status(&target),
-        process_control: SwitchProcessControl {
-            was_running,
-            closed,
-            close_failed: 0,
-            relaunched,
-            launched_path,
-            launch_error: warnings.first().cloned(),
-        },
-        warnings,
-    })
+#[tauri::command]
+pub async fn switch_account(
+    app: tauri::AppHandle,
+    account_id: String,
+    checked_at: String,
+    from_id: Option<String>,
+) -> Result<SwitchResult, String> {
+    maintenance::switch(&app, &account_id, &checked_at, from_id.as_deref()).await
 }
 
 #[tauri::command]
@@ -789,7 +486,14 @@ pub fn update_settings(state: tauri::State<'_, AppState>, patch: Value) -> Resul
     store.update_settings(&patch)?;
     let snapshot = snapshot_from_store(&store);
     drop(store);
-    sync_user_env_inner(&state);
+    if patch.get("codexGlobalProxyEnv").is_some() {
+        sync_user_env_inner(&state);
+    }
+    if patch.get("launchAtLogin").is_some() {
+        let enabled = state.store.lock().unwrap().settings.launch_at_login;
+        crate::autostart::apply(enabled)?;
+    }
+    state.maintenance.wake.notify_one();
     Ok(snapshot)
 }
 
@@ -811,6 +515,7 @@ pub fn totp_code(state: tauri::State<'_, AppState>, account_id: String) -> Resul
 
 #[tauri::command]
 pub fn open_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlResult, String> {
+    let _operation = state.maintenance.operation()?;
     let detection = process::detect_codex_processes();
     let snapshot = get_snapshot_inner(&state);
     if detection.running {
@@ -844,6 +549,7 @@ pub fn open_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlRe
 
 #[tauri::command]
 pub fn close_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlResult, String> {
+    let _operation = state.maintenance.operation()?;
     let detection = process::detect_codex_processes();
     let snapshot = get_snapshot_inner(&state);
     if !detection.running {
@@ -872,6 +578,13 @@ pub fn close_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlR
 
 #[tauri::command]
 pub fn repair_codex_network(state: tauri::State<'_, AppState>) -> Result<CodexNetworkRepairResult, String> {
+    let _operation = state.maintenance.operation()?;
+    repair_codex_network_inner(&state)
+}
+
+/// Restarts Codex with the system proxy environment. Shared by the manual
+/// command and the automatic network guard.
+pub(crate) fn repair_codex_network_inner(state: &AppState) -> Result<CodexNetworkRepairResult, String> {
     let proxy = netutil::detect_system_proxy()
         .ok_or_else(|| "未检测到可用的系统 HTTP 代理。请先启动 VPN/代理后重试。".to_string())?;
     let (env, applied) = child_env_for_proxy(Some(&proxy));
@@ -1256,9 +969,7 @@ pub fn clear_network_history(state: tauri::State<'_, AppState>) -> Result<(), St
     fs::write(path, "").map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub fn open_data_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let dir = state.data_dir.clone();
+fn reveal_in_file_manager(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
         Command::new("explorer.exe").arg(dir).spawn().map_err(|e| e.to_string())?;
@@ -1272,6 +983,20 @@ pub fn open_data_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {
         Command::new("xdg-open").arg(dir).spawn().map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[tauri::command]
+pub fn open_data_dir(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    reveal_in_file_manager(&state.data_dir)
+}
+
+#[tauri::command]
+pub fn open_codex_home() -> Result<(), String> {
+    let dir = codex_home::resolve_shared_codex_home();
+    if !dir.is_dir() {
+        return Err(format!("Codex Home 不存在：{}", dir.display()));
+    }
+    reveal_in_file_manager(&dir)
 }
 
 #[tauri::command]

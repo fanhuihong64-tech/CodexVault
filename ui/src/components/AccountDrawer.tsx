@@ -32,9 +32,10 @@ interface Props {
   onEdit: (patch: { label?: string; note?: string }) => Promise<void>;
   onRemove: () => void;
   onTotp: () => void;
+  onSyncLogin: () => void;
 }
 
-export function AccountDrawer({ account, active, refreshing, switching, removing, totp, onClose, onRefresh, onSwitch, onEdit, onRemove, onTotp }: Props) {
+export function AccountDrawer({ account, active, refreshing, switching, removing, totp, onClose, onRefresh, onSwitch, onEdit, onRemove, onTotp, onSyncLogin }: Props) {
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState('');
   const [note, setNote] = useState('');
@@ -273,6 +274,11 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
           ) : (
             <span className="drawer-current"><BadgeCheck size={15} /> 当前 Codex 正在使用此账户</span>
           )}
+          {!isApi ? (
+            <button type="button" className="btn btn--ghost btn--sm" onClick={onSyncLogin} title="在 Codex 中完成登录后，把新令牌同步到保险库">
+              <RefreshCw size={13} /> 同步本机登录
+            </button>
+          ) : null}
           {confirmRemove ? (
             <div className="remove-confirm">
               <span>确认移除该账户和隔离空间？</span>
