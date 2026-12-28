@@ -1,12 +1,18 @@
 <img src="resources/logo.svg" alt="" width="64">
 
-# CodexVault 2.5.1
+# CodexVault 2.5.2
 
 Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看当前账户、各时间窗口的剩余额度、下次重置时间和最近的 Token 用量。
 
 ![浅色总览，演示数据](docs/screenshots/overview.png)
 
 [深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [单账户用量](docs/screenshots/account-usage.png) · [深色指标卡](docs/screenshots/metrics-dark.png) · [网络监测](docs/screenshots/network.png) · [Codex 实时查询](docs/screenshots/live.png)
+
+## 2.5.2 更新
+
+- Windows 安装包、卸载程序、窗口、任务栏和托盘使用同一个 V 形标志。安装程序为每个版本提供独立的图标路径，避免桌面沿用旧的图标缓存。
+- 安装结束及安装版启动时检查当前用户的桌面、开始菜单和已有的同名任务栏快捷方式。只更新指向本安装目录的 CodexVault 链接，保留启动参数和自定义图标。已删除的链接不会由修复流程重新创建。便携版不接管安装版的快捷方式。
+- 这项迁移随安装或启动运行，不在后台下载更新。安装后若 Windows 仍显示旧的固定图标，可取消固定该项，再从开始菜单固定 CodexVault。
 
 ## 2.5.1 更新
 
@@ -19,7 +25,7 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 ## 安装与升级
 
 1. 已经在使用 CodexVault 时，先从旧版导出加密备份，另存备份文件和口令。右键系统托盘图标并选择「退出 CodexVault」。关闭窗口可能只会隐藏到托盘。
-2. 运行 `CodexVault-Tauri-Setup-2.5.1-x64.exe` 安装到当前 Windows 用户，或直接运行 `CodexVault-Tauri-Portable-2.5.1-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
+2. 运行 `CodexVault-Tauri-Setup-2.5.2-x64.exe` 安装到当前 Windows 用户，或直接运行 `CodexVault-Tauri-Portable-2.5.2-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
 3. 第一次使用时，选择「扫描本机登录」并核对要导入的账户。换机时在「设置 → 备份与恢复」导入 `.cvault` 文件。便携版只免去安装步骤，凭证仍留在 Windows 用户目录。
 4. 先在「账户库」检查登录状态和额度，再确认切换。切换可能关闭并重新启动 Codex，请提前保存正在进行的工作。
 
@@ -70,6 +76,8 @@ node scripts/check-production.mjs
 cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture
 npm run dist:win
 ~~~
+
+Windows 打包会逐一比对安装包与便携版在 16 至 256 像素下的图标，另检查安装目录的版本化资源。调整版本后运行 `npm run icons` 即可同步快捷方式的图标路径。
 
 ## 代码结构
 

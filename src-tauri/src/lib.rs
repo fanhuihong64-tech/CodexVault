@@ -24,6 +24,8 @@ pub mod quota;
 pub mod quota_history;
 pub mod scanner;
 pub mod service;
+#[cfg(windows)]
+mod shell_icons;
 pub mod store;
 pub mod totp;
 pub mod util;
@@ -83,14 +85,32 @@ fn setup_tray(app: &mut tauri::App) -> tauri::Result<()> {
 }
 
 pub fn run() {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--refresh-shell-icons")) {
+        // Installer maintenance never opens a vault, takes the single-instance lock or starts Codex.
+        let success = shell_icons::refresh(true);
+        std::process::exit(if success { 0 } else { 1 });
+    }
     if !instance::acquire() {
         instance::focus_existing();
         return;
     }
+    #[cfg(windows)]
+    shell_icons::identify();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
         .setup(|app| {
+            #[cfg(windows)]
+            {
+                if let Some(window) = app.get_webview_window("main") {
+                    if let Ok(hwnd) = window.hwnd() {
+                        shell_icons::set_taskbar_icon(hwnd);
+                    }
+                }
+                // Finish-page shortcuts can appear after the installer's post-install hook.
+                std::thread::spawn(|| shell_icons::refresh(false));
+            }
             if let Err(err) = setup_tray(app) {
                 eprintln!("CodexVault: 无法创建系统托盘：{err}");
             }

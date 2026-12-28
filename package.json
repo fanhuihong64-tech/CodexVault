@@ -1,6 +1,6 @@
 {
   "name": "codex-vault",
-  "version": "2.5.1",
+  "version": "2.5.2",
   "description": "CodexVault — local-first credential vault and quota ledger for Codex / ChatGPT accounts.",
   "author": "Zaaaki",
   "license": "MIT",
@@ -24,7 +24,7 @@
     "ui:build": "npm run typecheck && vite build --config ui/vite.config.mts",
     "tauri:dev": "npm run dev",
     "tauri:build": "npm run build",
-    "dist:win": "npm run icons && npm run build && node scripts/release.mjs"
+    "dist:win": "npm run icons && npm run build && node scripts/release.mjs && powershell.exe -NoProfile -NonInteractive -File scripts/check-windows-icons.ps1"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
