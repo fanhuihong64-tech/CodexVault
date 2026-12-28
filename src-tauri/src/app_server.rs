@@ -131,13 +131,20 @@ fn extract(report: &mut Report, id: usize, v: &Value) {
     }
 }
 
-async fn query(core: &Path) -> Result<Report, String> {
+// One bounded transport for live discovery and read-only checkpoint validation.
+// Method names are defined in Rust. The webview cannot submit arbitrary RPC.
+async fn read_batch<const N: usize>(
+    core: &Path,
+    calls: [(&str, Value); N],
+    deadline: u64,
+) -> Result<[Option<Value>; N], String> {
     let mut cmd = Command::new(core);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let mut child = cmd
         .args(["app-server", "--listen", "stdio://"])
         .current_dir(std::env::temp_dir())
+        .env("CODEX_HOME", crate::codex_home::resolve_shared_codex_home())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -158,17 +165,10 @@ async fn query(core: &Path) -> Result<Report, String> {
         .write_all(format!("{init}\n").as_bytes())
         .await
         .map_err(|_| "无法初始化 Codex")?;
-    let calls = [
-        ("model/list", json!({"limit":100})),
-        ("account/rateLimits/read", Value::Null),
-        ("experimentalFeature/list", json!({"limit":200})),
-        ("permissionProfile/list", json!({"limit":100})),
-    ];
-    let mut report = Report::default();
+    let mut responses: [Option<Value>; N] = std::array::from_fn(|_| None);
     let mut initialized = false;
-    let mut ok = [false; 4];
-    let mut done = [false; 4];
-    let _ = timeout(Duration::from_secs(18), async {
+    let mut done = [false; N];
+    let _ = timeout(Duration::from_secs(deadline), async {
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -195,8 +195,7 @@ async fn query(core: &Path) -> Result<Report, String> {
             } else if initialized && (1..=calls.len()).contains(&id) && !done[id - 1] {
                 done[id - 1] = true;
                 if let Some(data) = msg.get("result").filter(|v| v.is_object()) {
-                    extract(&mut report, id, data);
-                    ok[id - 1] = true;
+                    responses[id - 1] = Some(data.clone());
                 }
                 if done.iter().all(|v| *v) {
                     break;
@@ -215,14 +214,109 @@ async fn query(core: &Path) -> Result<Report, String> {
     if !initialized {
         return Err("Codex 未能完成握手，请检查版本和本机配置。".into());
     }
-    report.checked_at = util::now_iso();
-    report.unavailable = calls
-        .iter()
-        .zip(ok)
-        .filter(|(_, ok)| !*ok)
-        .map(|((key, _), _)| key.to_string())
-        .collect();
+    Ok(responses)
+}
+
+async fn query(core: &Path) -> Result<Report, String> {
+    let calls = [
+        ("model/list", json!({"limit":100})),
+        ("account/rateLimits/read", Value::Null),
+        ("experimentalFeature/list", json!({"limit":200})),
+        ("permissionProfile/list", json!({"limit":100})),
+    ];
+    let replies = read_batch(core, calls.clone(), 18).await?;
+    let mut report = Report {
+        checked_at: util::now_iso(),
+        ..Default::default()
+    };
+    for (index, ((method, _), result)) in calls.into_iter().zip(replies).enumerate() {
+        if let Some(result) = result {
+            extract(&mut report, index + 1, &result)
+        } else {
+            report.unavailable.push(method.into());
+        }
+    }
     Ok(report)
+}
+
+pub(crate) struct ThreadCheck {
+    pub readable: bool,
+    pub login_matches: bool,
+    pub cwd: Option<String>,
+    pub quota_failure: bool,
+    pub turn: Option<String>,
+}
+
+fn inspect_replies(
+    [account, thread, turns]: [Option<Value>; 3],
+    id: &str,
+    email: Option<&str>,
+    user_id: Option<&str>,
+) -> ThreadCheck {
+    let login_matches = account
+        .as_ref()
+        .and_then(|a| a.pointer("/account/email"))
+        .and_then(Value::as_str)
+        .zip(email)
+        .is_some_and(|(a, b)| !a.trim().is_empty() && a.eq_ignore_ascii_case(b))
+        && account
+            .as_ref()
+            .and_then(|a| a["userId"].as_str())
+            .zip(user_id)
+            .is_none_or(|(a, b)| a == b);
+    let readable = thread
+        .as_ref()
+        .and_then(|r| r.pointer("/thread"))
+        .is_some_and(|t| {
+            t["id"].as_str() == Some(id)
+                && t["ephemeral"] != true
+                && t["parentThreadId"].is_null()
+                && matches!(t["status"]["type"].as_str(), Some("notLoaded" | "idle"))
+                && t["source"].get("subAgent").is_none()
+        });
+    let cwd = crate::codex_home::normalize_codex_cwd(
+        thread
+            .as_ref()
+            .and_then(|r| r.pointer("/thread/cwd"))
+            .and_then(Value::as_str),
+    );
+    let latest = turns.as_ref().and_then(|r| r.pointer("/data/0"));
+    let quota_failure = latest.is_some_and(|t| {
+        t["status"] == "failed" && t["error"]["codexErrorInfo"] == "usageLimitExceeded"
+    });
+    let turn = latest
+        .and_then(|t| t["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    ThreadCheck {
+        cwd,
+        readable,
+        login_matches,
+        quota_failure,
+        turn,
+    }
+}
+
+pub(crate) async fn check_thread(
+    core: &Path,
+    id: &str,
+    email: Option<&str>,
+    user_id: Option<&str>,
+) -> Result<ThreadCheck, String> {
+    let replies = read_batch(
+        core,
+        [
+            ("account/read", json!({"refreshToken":false})),
+            ("thread/read", json!({"threadId":id,"includeTurns":false})),
+            (
+                "thread/turns/list",
+                json!({"threadId":id,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"}),
+            ),
+        ],
+        8,
+    )
+    .await?;
+    Ok(inspect_replies(replies, id, email, user_id))
 }
 
 #[tauri::command]
@@ -242,6 +336,30 @@ pub async fn codex_live(state: tauri::State<'_, AppState>) -> Result<Report, Str
 mod tests {
     use super::*;
     #[test]
+    fn thread_check_requires_exact_identity_thread_and_quota_error() {
+        let verify = |email: &str, id: &str, status: &str, error: &str| {
+            inspect_replies(
+                [
+                    Some(json!({"account":{"email":email}})),
+                    Some(json!({"thread":{"id":id,"status":{"type":"idle"}}})),
+                    Some(
+                        json!({"data":[{"id":"turn","status":status,"error":{"codexErrorInfo":error}}]}),
+                    ),
+                ],
+                "t",
+                Some("a@b"),
+                None,
+            )
+        };
+        let ok = verify("A@B", "t", "failed", "usageLimitExceeded");
+        assert!(ok.login_matches && ok.readable && ok.quota_failure);
+        assert_eq!(ok.turn.as_deref(), Some("turn"));
+        let mismatch = verify("other", "x", "completed", "usageLimitExceeded");
+        assert!(!mismatch.login_matches && !mismatch.readable && !mismatch.quota_failure);
+        assert!(!verify("a@b", "t", "failed", "rateLimitExceeded").quota_failure);
+    }
+
+    #[test]
     fn live_limits_keep_secondary_pools_and_filter_identifiers() {
         let mut report = Report::default();
         extract(
@@ -255,6 +373,27 @@ mod tests {
         assert_eq!(report.resets, Some(2));
         assert!(!serde_json::to_string(&report).unwrap().contains("secret"));
     }
+    #[tokio::test]
+    #[ignore = "explicit desktop read-only integration check"]
+    async fn desktop_checkpoint() {
+        let home = crate::codex_home::resolve_shared_codex_home();
+        let task = crate::codex_home::read_task_checkpoint(&home, 0, 0);
+        let id = task.thread_id.expect("no checkpoint");
+        let check = check_thread(&capabilities::installed_core().unwrap(), &id, None, None)
+            .await
+            .unwrap();
+        println!(
+            "readable={} turn_meta={}",
+            check.readable,
+            check.turn.is_some()
+        );
+        assert!(check.turn.is_some());
+        assert!(
+            check.cwd.is_some() && check.cwd == task.cwd,
+            "project mismatch"
+        );
+    }
+
     #[tokio::test]
     #[ignore = "explicit desktop read-only integration check"]
     async fn desktop_handshake() {

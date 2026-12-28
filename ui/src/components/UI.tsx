@@ -27,7 +27,7 @@ export function Gauge({
 }: {
   value: number;
   label: string;
-  sublabel?: string;
+  sublabel?: ReactNode;
   size?: 'sm' | 'md' | 'lg';
   tone?: 'cyan' | 'violet' | 'amber' | 'emerald';
   suffix?: string;
@@ -38,7 +38,7 @@ export function Gauge({
     <div
       className={cn('gauge', `gauge--${size}`, `gauge--${tone}`, live && 'gauge--live')}
       style={{ '--p': safe } as CSSProperties}
-      title={`${label} · ${safe}%${sublabel ? ' · ' + sublabel : ''}`}
+      title={`${label} · ${safe}%${typeof sublabel === 'string' ? ' · ' + sublabel : ''}`}
     >
       <div className="gauge__head">
         <span className="gauge__label">{label}</span>

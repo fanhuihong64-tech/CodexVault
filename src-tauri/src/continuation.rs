@@ -1,5 +1,8 @@
-//! Reopen an existing thread by its validated ID only. Never submit a turn.
+//! Auto-reopen never submits a turn. Explicit continuation has a separate gate.
+mod followup;
 use crate::model::ResumePoint;
+use crate::model::StoredAccount;
+pub(crate) use followup::continue_once;
 
 pub(crate) fn busy() -> bool {
     crate::fusion::recent_activity()
@@ -36,6 +39,49 @@ fn thread_url(id: Option<&str>) -> Result<String, String> {
         .filter(|id| !id.is_nil())
         .ok_or("未找到有效的会话 ID，请复制续接指令。")?;
     Ok(format!("codex://threads/{id}"))
+}
+
+pub(crate) async fn inspect(
+    point: &ResumePoint,
+    account: &StoredAccount,
+) -> Result<(std::path::PathBuf, crate::app_server::ThreadCheck), String> {
+    let id = point.task.thread_id.as_deref();
+    thread_url(id)?;
+    let core = tauri::async_runtime::spawn_blocking(crate::capabilities::installed_core)
+        .await
+        .ok()
+        .flatten()
+        .ok_or("找不到 Codex 内置 CLI，请手动打开会话。")?;
+    let checked = crate::app_server::check_thread(
+        &core,
+        id.unwrap_or_default(),
+        account.email.as_deref(),
+        account.user_id.as_deref(),
+    )
+    .await?;
+    if !checked.login_matches || !checked.readable {
+        return Err("未能核实当前登录或原会话状态，请手动核对。".into());
+    }
+    Ok((core, checked))
+}
+
+pub(crate) async fn verified_reopen(
+    point: &mut ResumePoint,
+    account: &StoredAccount,
+) -> Result<(), String> {
+    if point.task.source != "sqlite" {
+        return Err("缺少会话索引，请手动打开原会话。".into());
+    }
+    let (_, checked) = inspect(point, account).await?;
+    if busy() {
+        return Err("检测到运行中的任务，已保留断点。".into());
+    }
+    reopen(point)?;
+    point.status = "opened".into();
+    if checked.quota_failure && point.task.cwd.is_some() && point.task.cwd == checked.cwd {
+        point.interrupted_turn = checked.turn;
+    }
+    Ok(())
 }
 
 pub(crate) fn reopen(point: &ResumePoint) -> Result<(), String> {

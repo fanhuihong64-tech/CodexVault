@@ -1,3 +1,4 @@
+import { ResetTimer } from '../components/ResetTimer';
 import { useState } from 'react';
 import { FolderOpen, RefreshCw, Search, TerminalSquare, ArrowUpRight } from 'lucide-react';
 import { Heading, IconButton, Tabs, Pill } from '../components/UI';
@@ -209,6 +210,9 @@ function Live() {
               <div key={i} title={formatDateTime(w.reset)}>
                 <small>{w.label}剩余 </small>
                 <b>{Math.round(w.remaining)}%</b>
+                <div>
+                  <ResetTimer reset={w.reset} />
+                </div>
               </div>
             ))}
           </div>

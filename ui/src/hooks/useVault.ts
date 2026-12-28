@@ -1,3 +1,4 @@
+import type { ResumeAction } from '../types';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { tauri } from '../api';
 import { accountName, errorMessage } from '../lib';
@@ -24,7 +25,7 @@ interface ToastItem {
 }
 
 function resolveTheme(theme: Settings['theme'] | undefined): 'dark' | 'light' {
-  if (theme === 'dark') return 'dark';
+  if (theme === 'dark' || theme === 'aurora') return 'dark';
   if (theme === 'light') return 'light';
   if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: light)').matches)
     return 'light';
@@ -33,10 +34,7 @@ function resolveTheme(theme: Settings['theme'] | undefined): 'dark' | 'light' {
 
 export function useVault() {
   const [snapshot, commit] = useState<VaultSnapshot | null>(null);
-  const setSnapshot = useCallback(
-    (snap: VaultSnapshot) => commit((previous) => newest(previous, snap)),
-    [],
-  );
+  const setSnapshot = useCallback((snap: VaultSnapshot) => commit((previous) => newest(previous, snap)), []);
   const [capabilities, setCapabilities] = useState<CodexCapabilities | null>(null);
   const [network, setNetwork] = useState<NetworkHealthSnapshot | null>(null);
   const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary | null>(null);
@@ -49,6 +47,7 @@ export function useVault() {
   const [refreshingIds, setRefreshingIds] = useState<Set<string>>(new Set());
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [switchResult, setSwitchResult] = useState<SwitchResult | null>(null);
+  const [resuming, setResuming] = useState(false);
   const [repairing, setRepairing] = useState(false);
   const [opening, setOpening] = useState(false);
   const [probing, setProbing] = useState(false);
@@ -192,6 +191,7 @@ export function useVault() {
     const update = () => {
       const value = resolveTheme(snapshot?.settings.theme);
       document.documentElement.dataset.theme = value;
+      document.documentElement.toggleAttribute('data-aurora', snapshot?.settings.theme === 'aurora');
       setTheme(value);
     };
     update();
@@ -326,8 +326,7 @@ export function useVault() {
       const result = await networkRead(undefined);
       setNetwork(result);
       setCapabilities(result.codex?.capabilities || capabilities);
-      if (result.probe.cause === 'codex-reconnect')
-        notify('info', '检测到 Codex 重连', result.probe.detail);
+      if (result.probe.cause === 'codex-reconnect') notify('info', '检测到 Codex 重连', result.probe.detail);
       else if (result.probe.severity !== 'ok') notify('info', result.probe.title, result.probe.detail);
       else notify('success', '网络链路正常', result.probe.detail);
     } catch (err) {
@@ -432,18 +431,27 @@ export function useVault() {
     if (result.refreshError) notify('info', '额度刷新未完成', result.refreshError);
   };
 
-  const resumeAction = async (point: ResumePoint, action: 'resume' | 'dismiss' | 'open') => {
+  const resumeAction = async (point: ResumePoint, action: ResumeAction) => {
+    if (resuming) return;
+    setResuming(true);
     try {
-      if (action === 'resume') {
-        // Leave the checkpoint available if the clipboard is unavailable.
-        await navigator.clipboard.writeText(point.prompt);
-      }
       const result = await tauri.resumeAction(point.id, action);
       setSnapshot(result.snapshot);
-      if (action === 'resume') notify('success', '续接指令已复制', '粘贴到 Codex 后确认执行。');
+      if (action === 'resume') {
+        if (!result.prompt) throw new Error('断点已失效');
+        await navigator.clipboard.writeText(result.prompt);
+        notify('success', '续接指令已复制', '粘贴到 Codex 后确认执行。');
+      }
       if (action === 'open') notify('info', '已请求打开原会话', '若账户无权访问，可复制续接指令。');
+      if (action === 'continue') {
+        if (result.snapshot.resumePoint?.status === 'continued')
+          notify('success', '已完成一轮只读分析', '打开原会话查看结果。');
+        else notify('info', '未能确认续接结果', '请打开原会话核对，不会自动重试。');
+      }
     } catch (err) {
       notify('error', '操作失败', errorMessage(err));
+    } finally {
+      setResuming(false);
     }
   };
 
@@ -495,5 +503,6 @@ export function useVault() {
     syncLocalLogin,
     addDone,
     resumeAction,
+    resuming,
   };
 }

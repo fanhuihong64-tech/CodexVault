@@ -30,7 +30,7 @@ try {
     const handlers = {};
     const base = {
       revision: 1,
-      meta: { appVersion: '2.5.2', dataDir: 'fixture', encryptionAvailable: true },
+      meta: { appVersion: '2.5.3', dataDir: 'fixture', encryptionAvailable: true },
       settings: { theme: 'light', lowQuotaThreshold: 20 },
       accounts: [],
     };
@@ -43,6 +43,10 @@ try {
       core: {
         async invoke(command, args) {
           if (command === 'get_snapshot') return base;
+          if (command === 'resume_action') {
+            window.sent.push(args);
+            return { snapshot: window.checkpoint(44, true, 5000, 'unconfirmed') };
+          }
           if (command === 'monitor_status') return { accounts: [], enabled: false };
           if (command === 'fusion_overview') {
             const tokens = args.accountId === 'a1' ? tokenCount : 0;
@@ -101,6 +105,25 @@ try {
         },
       },
     };
+    window.sent = [];
+    window.checkpoint = (revision, matches, age = 5000, status = 'opened') => ({
+      ...base,
+      revision,
+      activeAccountId: 'a0',
+      accounts: [{ id: 'a0', authMode: 'oauth', label: 'Fixture', status: 'ok', spaceId: 's' }],
+      runtime: { authMatchesActive: matches, tokenUsable: true },
+      resumePoint: {
+        id: 'checkpoint-' + revision,
+        createdAt: new Date(Date.now() - age).toISOString(),
+        status,
+        interruptedTurn: status === 'opened' ? 'interrupted' : undefined,
+        toAccountId: 'a0',
+        toAccountName: 'Fixture',
+        task: { title: '任务' + revision, threadId: 'fixture-thread' },
+      },
+    });
+    window.showCheckpoint = (...args) =>
+      handlers['vault://snapshot']({ payload: window.checkpoint(...args) });
     window.injectFixture = (count, revision) => {
       const accounts = Array.from({ length: count }, (_, i) => ({
         id: 'a' + i,
@@ -111,7 +134,21 @@ try {
         planType: 'enterprise',
         status: i === 1 ? 'reauth' : 'ok',
         needsRelogin: i === 1,
-        quota: { primary: { label: '5 小时窗口', remainingPercent: 0 }, additional: [] },
+        quota: {
+          primary: {
+            label: '5 小时窗口',
+            remainingPercent: 0,
+            windowSeconds: 18000,
+            resetsAt: new Date(Date.now() + 18000000).toISOString(),
+          },
+          secondary: {
+            label: '每周窗口',
+            remainingPercent: 30,
+            windowSeconds: 604800,
+            resetsAt: i === 1 ? undefined : new Date(Date.now() + 604800000).toISOString(),
+          },
+          additional: [],
+        },
       }));
       handlers['vault://snapshot']({
         payload: { ...base, revision, accounts, activeAccountId: accounts[0]?.id },
@@ -144,7 +181,23 @@ try {
         ),
       ),
   );
+  // Simulate sleep through the first deadline without waiting five hours or calling the network.
+  await page.evaluate(() => {
+    window.realNow = Date.now;
+    Date.now = () => window.realNow() + 18_001_000;
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  await page.locator('.balances .waiting').waitFor();
+  assert.equal(await page.locator('.balances .clock-day').textContent(), '6天');
+  assert.match(await page.locator('.balances').innerText(), /0%/);
+  await page.evaluate(() => {
+    Date.now = window.realNow;
+    window.dispatchEvent(new Event('pageshow'));
+  });
+  await page.waitForFunction(() => document.querySelectorAll('.balances .clock-digits').length === 2);
+  console.log('Clock resamples on wake, expired quota stays pending, weekly timer continues');
   await page.getByRole('button', { name: '账户库', exact: true }).click();
+  await page.locator('.account .reset-clock.unknown').first().waitFor();
   assert.equal(await page.locator('.account').count(), 150);
   await page.getByLabel('搜索账户').fill('account-149@');
   await page.waitForFunction(() => document.querySelectorAll('.account').length === 1);
@@ -205,6 +258,27 @@ try {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   assert.equal(await liveLinks(), 0);
   console.log('HTTP 429 stops both adjacent links, reduced motion stops all links');
+  await page.getByRole('button', { name: '总览', exact: true }).click();
+  const proceed = page.getByRole('button', { name: '只读续接', exact: true });
+  for (const [revision, match, age] of [
+    [41, false, 5000],
+    [42, true, 3605000],
+  ]) {
+    await page.evaluate((params) => window.showCheckpoint(...params), [revision, match, age]);
+    await page.getByText('任务' + revision, { exact: true }).waitFor();
+    assert.equal(await proceed.count(), 0);
+  }
+  await page.evaluate(() => window.showCheckpoint(43, true));
+  await proceed.click();
+  assert.deepEqual(await page.evaluate(() => window.sent), []);
+  await page.getByRole('button', { name: '确认续接一次', exact: true }).click();
+  await page
+    .locator('.resume-caption')
+    .getByText(/结果待核对/)
+    .waitFor();
+  assert.deepEqual(await page.evaluate(() => window.sent), [{ id: 'checkpoint-43', action: 'continue' }]);
+  assert.equal(await proceed.count(), 0);
+  console.log('Mismatched login and expired checkpoints blocked, no implicit send or retry');
   assert.deepEqual(errors, []);
   console.log('150 accounts, zero quota, long names, search and late snapshot passed');
 } finally {

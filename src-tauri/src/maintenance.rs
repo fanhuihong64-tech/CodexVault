@@ -76,8 +76,6 @@ impl MonitorState {
 }
 #[derive(Clone)]
 struct AutoSwitchMemory {
-    from_id: String,
-    signature: String,
     at_ms: i64,
 }
 

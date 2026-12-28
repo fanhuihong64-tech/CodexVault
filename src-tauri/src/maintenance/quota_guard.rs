@@ -31,8 +31,17 @@ pub(super) fn low_windows(account: &StoredAccount, threshold: f64) -> Vec<QuotaW
 }
 
 pub(crate) fn fresh_quota(account: &StoredAccount, now: i64) -> bool {
-    util::parse_iso_ms(account.last_synced_at.as_deref())
-        .is_some_and(|at| (0..=90_000).contains(&(now - at)))
+    let Some(q) = account.quota.as_ref() else {
+        return false;
+    };
+    let not_expired = [&q.primary, &q.secondary].into_iter().flatten().all(|w| {
+        w.resets_at
+            .as_deref()
+            .is_none_or(|s| util::parse_iso_ms(Some(s)).is_some_and(|at| at > now))
+    });
+    not_expired
+        && util::parse_iso_ms(account.last_synced_at.as_deref())
+            .is_some_and(|at| (0..=90_000).contains(&(now - at)))
 }
 
 pub(crate) fn auto_eligible(
@@ -50,39 +59,38 @@ pub(crate) fn auto_eligible(
                 && (current.quota.as_ref().is_some_and(|q| q.limit_reached)
                     || !low_windows(current, threshold).is_empty())))
         && fresh_quota(candidate, now)
-        && pick_backup(std::slice::from_ref(candidate), &current.id, threshold).is_some()
+        && backup_score(candidate, &current.id, threshold).is_some()
 }
 
-pub(super) fn pick_backup(
-    accounts: &[StoredAccount],
+fn backup_score(a: &StoredAccount, exclude_id: &str, threshold: f64) -> Option<f64> {
+    if a.id == exclude_id || a.auth_mode != "oauth" || account_needs_relogin(a) || a.status != "ok"
+    {
+        return None;
+    }
+    let quota = a.quota.as_ref()?;
+    let lowest = util::lowest_remaining(quota)?;
+    (lowest > threshold && !quota.limit_reached && low_windows(a, threshold).is_empty())
+        .then_some(lowest)
+}
+
+pub(super) fn ranked_backups<'a>(
+    accounts: &'a [StoredAccount],
     exclude_id: &str,
     threshold: f64,
-) -> Option<StoredAccount> {
-    accounts
+    now: i64,
+) -> Vec<&'a StoredAccount> {
+    let mut scores = accounts
         .iter()
-        .filter(|a| {
-            a.id != exclude_id
-                && a.auth_mode == "oauth"
-                && !account_needs_relogin(a)
-                && a.status == "ok"
-        })
         .filter_map(|a| {
-            let quota = a.quota.as_ref()?;
-            if quota.limit_reached {
-                return None;
-            }
-            let lowest = util::lowest_remaining(quota)?;
-            if lowest <= threshold || !low_windows(a, threshold).is_empty() {
-                return None;
-            }
-            Some((lowest, a.clone()))
+            Some((
+                fresh_quota(a, now),
+                backup_score(a, exclude_id, threshold)?,
+                a,
+            ))
         })
-        .max_by(|left, right| {
-            left.0
-                .partial_cmp(&right.0)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|(_, account)| account)
+        .collect::<Vec<_>>();
+    scores.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.total_cmp(&a.1)));
+    scores.into_iter().map(|(_, _, account)| account).collect()
 }
 
 /// Automatic guard: when the active account drops to the switch threshold (or
@@ -126,7 +134,6 @@ pub(super) async fn enforce_quota_guard(
             return None;
         }
         if windows.is_empty() && !quota_low {
-            state.maintenance.last_auto_switch.lock().unwrap().take();
             return Some(AutoSwitchOutcome {
                 switched: false,
                 reason: "not-low".into(),
@@ -134,28 +141,9 @@ pub(super) async fn enforce_quota_guard(
             });
         }
     }
-    let signature = if invalid {
-        format!("{active_id}:reauth")
-    } else {
-        let parts: Vec<String> = windows
-            .iter()
-            .map(|w| {
-                format!(
-                    "{}:{}:{}",
-                    w.kind,
-                    w.remaining_percent,
-                    w.resets_at.clone().unwrap_or_default()
-                )
-            })
-            .collect();
-        format!("{active_id}:{}", parts.join("|"))
-    };
     let now = util::now_ms();
     if let Some(last) = state.maintenance.last_auto_switch.lock().unwrap().as_ref() {
-        if last.from_id == active_id
-            && last.signature == signature
-            && now - last.at_ms < AUTO_SWITCH_COOLDOWN_MS
-        {
+        if now - last.at_ms < AUTO_SWITCH_COOLDOWN_MS {
             return Some(AutoSwitchOutcome {
                 switched: false,
                 reason: "cooldown".into(),
@@ -166,7 +154,8 @@ pub(super) async fn enforce_quota_guard(
         }
     }
     let from_name = service::display_name(current);
-    let Some(backup) = pick_backup(&accounts, &active_id, threshold) else {
+    let candidates = ranked_backups(&accounts, &active_id, threshold, now);
+    if candidates.is_empty() {
         let detail = if invalid {
             "当前账户需要重新登录，且没有满足条件的备用账户。".to_string()
         } else {
@@ -187,7 +176,6 @@ pub(super) async fn enforce_quota_guard(
             ..Default::default()
         });
     };
-    let to_name = service::display_name(&backup);
     if crate::continuation::busy() {
         return Some(AutoSwitchOutcome {
             reason: "busy".into(),
@@ -201,34 +189,56 @@ pub(super) async fn enforce_quota_guard(
             .await
             .ok()?;
     }
-    if !fresh_quota(&backup, now) {
-        super::refresh_jobs::preflight(state, &backup.id)
-            .await
-            .ok()?;
-    }
-    let checked = {
+    // A backup may have expired since the last poll. Try up to three candidates
+    // before giving up. Never retry a switch after process or file changes started.
+    let mut ready = None;
+    for backup in candidates.into_iter().take(3) {
+        if !fresh_quota(backup, util::now_ms())
+            && super::refresh_jobs::preflight(state, &backup.id)
+                .await
+                .is_err()
+        {
+            continue;
+        }
         let store = state.store.lock().unwrap();
-        let candidate = store.get_account(&backup.id)?;
-        let source = store.get_account(&active_id)?;
         if store.active_account_id.as_ref() != Some(&active_id)
-            || !auto_eligible(&source, &candidate, &store.settings, util::now_ms())
+            || !store.settings.auto_switch_on_low_quota
         {
             return None;
         }
-        candidate.last_synced_at?
+        let Some(candidate) = store.get_account(&backup.id) else {
+            continue;
+        };
+        let source = store.get_account(&active_id)?;
+        if auto_eligible(&source, &candidate, &store.settings, util::now_ms()) {
+            ready = Some(candidate);
+            break;
+        }
+    }
+    let Some(backup) = ready else {
+        return Some(AutoSwitchOutcome {
+            reason: "unverified".into(),
+            detail: Some("未能确认可用额度，保留当前账户。".into()),
+            ..Default::default()
+        });
     };
+    let to_name = service::display_name(&backup);
+    let checked = backup.last_synced_at.clone()?;
     match switching::switch(app, &backup.id, &checked, Some(&active_id), "auto-quota").await {
         Ok(result) => {
             *state.maintenance.last_auto_switch.lock().unwrap() = Some(AutoSwitchMemory {
-                from_id: active_id.clone(),
-                signature,
-                at_ms: now,
+                at_ms: util::now_ms(),
             });
             state.maintenance.note_revision(result.snapshot.revision);
             let detail = if invalid {
                 format!("账户失效：{from_name} 需要重新登录，已自动切换到 {to_name}")
             } else {
                 format!("额度预警：已从 {from_name} 自动切换到 {to_name}")
+            };
+            let detail = if result.warnings.is_empty() {
+                detail
+            } else {
+                format!("{detail} · {}", result.warnings.join(" · "))
             };
             let _ = app.emit(EVENT_SNAPSHOT, &result.snapshot);
             Some(AutoSwitchOutcome {

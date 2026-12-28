@@ -1,3 +1,4 @@
+import { ResetTimer } from '../components/ResetTimer';
 import { useState } from 'react';
 import {
   ArrowRightLeft,
@@ -112,10 +113,7 @@ function Status({ a }: { a: AccountView }) {
 }
 function Switch({ p, a }: { p: AccountsProps; a: AccountView }) {
   const can =
-    a.id !== p.snapshot.activeAccountId &&
-    a.authMode === 'oauth' &&
-    !a.needsRelogin &&
-    a.status !== 'reauth';
+    a.id !== p.snapshot.activeAccountId && a.authMode === 'oauth' && !a.needsRelogin && a.status !== 'reauth';
   return (
     <button
       className={cn('btn btn--sm', can && 'switch-btn')}
@@ -137,9 +135,7 @@ function Switch({ p, a }: { p: AccountsProps; a: AccountView }) {
 }
 export function Ledger({ p, all }: { p: AccountsProps; all: () => void }) {
   const rows = [...p.snapshot.accounts]
-    .sort(
-      (a, b) => Number(b.id === p.snapshot.activeAccountId) - Number(a.id === p.snapshot.activeAccountId),
-    )
+    .sort((a, b) => Number(b.id === p.snapshot.activeAccountId) - Number(a.id === p.snapshot.activeAccountId))
     .slice(0, 6);
   const threshold = p.snapshot.settings.lowQuotaThreshold;
   return (
@@ -183,8 +179,7 @@ const filters = ['全部', '正常', '低额度', '需处理'] as const;
 export function matches(a: AccountView, q: string, filter: (typeof filters)[number]) {
   const ok = a.status === 'ok' && !a.stale && !a.needsRelogin;
   return (
-    (filter === '全部' ||
-      (filter === '正常' ? ok && !a.lowQuota : filter === '低额度' ? a.lowQuota : !ok)) &&
+    (filter === '全部' || (filter === '正常' ? ok && !a.lowQuota : filter === '低额度' ? a.lowQuota : !ok)) &&
     [accountName(a), a.note, a.spaceId, a.email, a.accountId, a.planType].some((x) =>
       x?.toLowerCase().includes(q.trim().toLowerCase()),
     )
@@ -238,7 +233,9 @@ export function AccountsPage(p: AccountsProps) {
                     <div className="balance" key={i}>
                       <span>{w?.label.replace('窗口', '') || (i ? '长期' : '短期')}</span>
                       <Meter threshold={s.settings.lowQuotaThreshold} quota={w} secondary={!!i} />
-                      <small>{w?.resetsAt ? relativeTime(w.resetsAt) + '重置' : '—'}</small>
+                      <small>
+                        <ResetTimer reset={w?.resetsAt} />
+                      </small>
                     </div>
                   ))}
                 </>

@@ -133,7 +133,7 @@ let mockSnapshot: VaultSnapshot = {
   meta: {
     dataDir: 'C:\\Users\\Demo\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.5.2',
+    appVersion: '2.5.3',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Demo\\.codex',
     history: {
@@ -857,13 +857,14 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       const resume: ResumePoint = {
         id: 'rp-' + Date.now(),
         createdAt: now(),
-        status: 'pending',
+        status: 'opened',
+        interruptedTurn: 'preview-quota-turn',
         fromAccountId: from?.id,
         fromAccountName: from ? from.label || from.name : undefined,
         toAccountId: id,
         toAccountName: target.label || target.name || '未命名账户',
         task: {
-          title: '继续当前任务',
+          title: '优化用量分析面板',
           threadId: '018f4444-1111-7777-8888-000000000001',
           cwd: 'E:\\GitHub\\CodexVault',
           source: 'sqlite',
@@ -905,12 +906,15 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       } as SwitchResult as T;
     }
     case 'resume_action':
+      if (args.action === 'resume')
+        return { snapshot: mockSnapshot, prompt: mockSnapshot.resumePoint?.prompt } as T;
       if (mockSnapshot.resumePoint && args.action !== 'open') {
         mockSnapshot = {
           ...mockSnapshot,
           resumePoint: {
             ...mockSnapshot.resumePoint,
-            status: args.action === 'dismiss' ? 'dismissed' : 'resumed',
+            status: args.action === 'dismiss' ? 'dismissed' : 'continued',
+            interruptedTurn: undefined,
           },
         };
       }

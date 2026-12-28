@@ -8,7 +8,10 @@ if ($config.bundle.resources.'icons/icon.ico' -ne $asset) { throw 'Unversioned W
 if ($config.identifier -ne 'com.codexvault.desktop') { throw 'Unexpected Windows AppUserModelID' }
 $source = Join-Path $root 'src-tauri/icons/icon.ico'
 $copy = Join-Path $root "src-tauri/target/release/$asset"
-if ((Get-FileHash -LiteralPath $source).Hash -ne (Get-FileHash -LiteralPath $copy).Hash) {
+# npm can start Windows PowerShell with a module path inherited from pwsh.
+# Compare the ICO bytes directly without requiring the Get-FileHash cmdlet.
+if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($source)) -cne
+    [Convert]::ToBase64String([IO.File]::ReadAllBytes($copy))) {
     throw 'Packaged shortcut icon differs from source'
 }
 

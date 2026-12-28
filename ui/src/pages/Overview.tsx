@@ -1,10 +1,9 @@
+import type { ResumeAction } from '../types';
 import { useState } from 'react';
 import {
   ArrowUpRight,
   CircleAlert,
-  Copy,
   UserRoundPlus,
-  X,
   ChartSpline,
   Clock3,
   CalendarDays,
@@ -14,9 +13,11 @@ import { AccountActions, Ledger, type AccountsProps } from './Accounts';
 import { Heading, IconButton, Tabs } from '../components/UI';
 import { Chart } from '../components/Chart';
 import { useUsage } from '../hooks/useResource';
-import { accountName, cn, formatDateTime, formatTokens, initials, planLabel, relativeTime } from '../lib';
+import { accountName, cn, formatTokens, initials, planLabel } from '../lib';
 import type { PageKey, QuotaWindow, ResumePoint } from '../types';
 
+import { Continuation } from '../components/Continuation';
+import { ResetTimer } from '../components/ResetTimer';
 import { Weave } from '../components/Weave';
 
 function Balance({
@@ -43,9 +44,7 @@ function Balance({
       <div className="track">
         <i style={{ width: Math.max(0, Math.min(100, v ?? 0)) + '%' }} />
       </div>
-      <small title={formatDateTime(q?.resetsAt)}>
-        {q?.resetsAt ? relativeTime(q.resetsAt) + '重置' : '重置时间未知'}
-      </small>
+      <ResetTimer hero reset={q?.resetsAt} windowSeconds={q?.windowSeconds} />
     </div>
   );
 }
@@ -87,7 +86,8 @@ function Usage({ revision, open }: { revision?: number; open: () => void }) {
 export function OverviewPage(
   p: AccountsProps & {
     go: (key: PageKey) => void;
-    resume: (point: ResumePoint, action: 'resume' | 'dismiss' | 'open') => void;
+    resuming: boolean;
+    resume: (point: ResumePoint, action: ResumeAction) => void;
   },
 ) {
   const s = p.snapshot,
@@ -106,23 +106,16 @@ export function OverviewPage(
           <ArrowUpRight size={15} />
         </button>
       )}
-      {point?.status === 'pending' && (
-        <div className="notice">
-          <span className="ellipsis">{point.task.title || '上次任务'}</span>
-          {point.task.threadId && point.toAccountId === s.activeAccountId && (
-            <button className="btn btn--sm" onClick={() => p.resume(point, 'open')}>
-              <ArrowUpRight size={14} />
-              打开会话
-            </button>
-          )}
-          <button className="btn btn--sm" onClick={() => p.resume(point, 'resume')}>
-            <Copy size={14} />
-            复制续接指令
-          </button>
-          <IconButton label="忽略续接" onClick={() => p.resume(point, 'dismiss')}>
-            <X size={15} />
-          </IconButton>
-        </div>
+      {point && !['dismissed', 'resumed'].includes(point.status) && (
+        <Continuation
+          key={point.id}
+          point={point}
+          busy={p.resuming}
+          resume={p.resume}
+          matches={
+            point.toAccountId === s.activeAccountId && !!s.runtime?.authMatchesActive && s.runtime.tokenUsable
+          }
+        />
       )}
       <div className="home-grid">
         <section className="feature">

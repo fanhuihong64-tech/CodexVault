@@ -56,6 +56,8 @@ pub struct ResumePoint {
     pub created_at: String,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_turn: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_account_name: Option<String>,

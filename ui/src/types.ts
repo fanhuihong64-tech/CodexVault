@@ -88,7 +88,7 @@ export interface Settings {
   autoRepairCodexNetwork: boolean;
   autoRestartProxy: boolean;
   codexGlobalProxyEnv: boolean;
-  theme: 'system' | 'light' | 'dark';
+  theme: 'system' | 'light' | 'dark' | 'aurora';
 }
 
 export interface HistorySummary {
@@ -130,7 +130,9 @@ export interface TaskCheckpoint {
   archivedFiles: number;
 }
 
+export type ResumeAction = 'resume' | 'dismiss' | 'open' | 'continue';
 export interface ResumePoint {
+  interruptedTurn?: string;
   id: string;
   createdAt: string;
   status: string;

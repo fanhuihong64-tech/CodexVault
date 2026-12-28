@@ -369,7 +369,8 @@ pub async fn switch(
             from_name.as_deref(),
             &to_name,
         );
-        let resume = ResumePoint {
+        let mut resume = ResumePoint {
+            interrupted_turn: None,
             id: util::new_uuid(),
             created_at: now.clone(),
             status: "pending".into(),
@@ -471,7 +472,7 @@ pub async fn switch(
         }
 
         // ---- final snapshot and safety checks ----
-        let snapshot = service::get_snapshot_inner(&state);
+        let mut snapshot = service::get_snapshot_inner(&state);
         let runtime = snapshot.runtime.clone().unwrap_or_default();
         let history_after = codex_home::inspect_history(&codex_home::resolve_shared_codex_home());
         let history_unchanged = codex_home::history_equals(&history_before, &history_after);
@@ -483,9 +484,22 @@ pub async fn switch(
             .unwrap()
             .settings
             .reopen_thread_after_switch;
-        if reopen && relaunched && runtime.auth_matches_active && runtime.codex_process_running {
-            if let Err(e) = crate::continuation::reopen(&resume) {
+        if reopen && relaunched {
+            if !runtime.auth_matches_active
+                || !runtime.codex_process_running
+                || !runtime.token_usable
+            {
+                warnings.push("未能核实 Codex 登录，已保留任务断点。".into());
+            } else if let Err(e) = crate::continuation::verified_reopen(&mut resume, &latest).await
+            {
                 warnings.push(e);
+            } else {
+                let mut store = state.store.lock().unwrap();
+                if let Err(e) = store.set_resume_point(Some(resume.clone())) {
+                    warnings.push(e);
+                    resume.interrupted_turn = None;
+                }
+                snapshot = service::snapshot_from_store(&store);
             }
         }
         if let Some(err) = &launch_error {

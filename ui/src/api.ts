@@ -1,3 +1,4 @@
+import type { ResumeAction } from './types';
 import type {
   AddResult,
   AppNotification,
@@ -124,7 +125,7 @@ export const tauri = {
   backupSnapshots: () => invoke<BackupSnapshotInfo[]>('backup_snapshots'),
   backupRestoreSnapshot: (name: string) => invoke<BackupImportResult>('backup_restore_snapshot', { name }),
   syncLogin: (accountId: string) => invoke<AddResult | null>('sync_login', { accountId }),
-  resumeAction: (id: string, action: 'resume' | 'dismiss' | 'open') =>
+  resumeAction: (id: string, action: ResumeAction) =>
     invoke<{ snapshot: VaultSnapshot; prompt?: string }>('resume_action', { id, action }),
   updateSettings: (patch: Partial<Settings>) => invoke<VaultSnapshot>('update_settings', { patch }),
   totpCode: (accountId: string) => invoke<TotpCodeResult>('totp_code', { accountId }),

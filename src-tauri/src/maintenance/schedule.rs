@@ -15,6 +15,7 @@ pub(super) struct AccountPlan {
     pub(super) id: String,
     pub(super) auth_mode: String,
     status: String,
+    resets: [Option<i64>; 2],
 }
 
 pub(super) fn plan_from_store(store: &VaultStore) -> (Settings, Option<String>, Vec<AccountPlan>) {
@@ -28,6 +29,11 @@ pub(super) fn plan_from_store(store: &VaultStore) -> (Settings, Option<String>, 
                 id: a.id.clone(),
                 auth_mode: a.auth_mode.clone(),
                 status: a.status.clone(),
+                resets: [
+                    a.quota.as_ref().and_then(|q| q.primary.as_ref()),
+                    a.quota.as_ref().and_then(|q| q.secondary.as_ref()),
+                ]
+                .map(|w| crate::util::parse_iso_ms(w?.resets_at.as_deref())),
             })
             .collect(),
     )
@@ -80,7 +86,20 @@ pub(super) fn due_accounts(
             interval
         };
         let last = mon.last_attempt.get(&account.id).copied().unwrap_or(0);
-        let next = last + i64::from(interval) * 1000;
+        // One extra refresh at each boundary. The last attempt consumes the deadline
+        // even if the server is late returning the new cycle. Respect manual-only mode.
+        let mut next = last + i64::from(interval) * 1000;
+        if account.status != "reauth" && !mon.errors.contains_key(&account.id) {
+            if let Some(reset) = account
+                .resets
+                .iter()
+                .flatten()
+                .filter(|&&at| at >= last)
+                .min()
+            {
+                next = next.min((reset + 1000).max(last + i64::from(REFRESH_FLOOR_SECS) * 1000));
+            }
+        }
         mon.next_due.insert(account.id.clone(), next);
         // Codex is actively producing turns: read the quota again without
         // waiting for the full interval, debounced so a long turn does not
@@ -110,7 +129,27 @@ mod tests {
             id: "a".into(),
             auth_mode: "oauth".into(),
             status: "ok".into(),
+            resets: [None, None],
         }
+    }
+
+    #[test]
+    fn both_reset_boundaries_trigger_once_with_floor_and_no_retry_storm() {
+        let mut state = MonitorState::default();
+        let mut a = oauth();
+        a.resets = [Some(105_000), Some(184_000)];
+        let settings = Settings::default();
+        let due = |mon: &mut MonitorState, now| {
+            due_accounts(mon, &settings, None, std::slice::from_ref(&a), now)
+        };
+        state.last_attempt.insert("a".into(), 100_000);
+        assert!(due(&mut state, 110_000).is_empty());
+        assert_eq!(due(&mut state, 115_000), ["a"]);
+        state.last_attempt.insert("a".into(), 115_000);
+        assert!(due(&mut state, 184_000).is_empty());
+        assert_eq!(due(&mut state, 185_000), ["a"]);
+        state.last_attempt.insert("a".into(), 185_000);
+        assert!(due(&mut state, 200_000).is_empty());
     }
 
     #[test]

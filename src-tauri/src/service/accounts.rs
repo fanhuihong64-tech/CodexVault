@@ -82,42 +82,50 @@ pub async fn resume_action(
     id: String,
     action: String,
 ) -> Result<ResumeActionResult, String> {
+    static ACTION: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _lock = ACTION.try_lock().map_err(|_| "正在处理该断点，请稍候。")?;
     let _operation = state.maintenance.operation()?;
-    let mut store = state.store.lock().unwrap();
+    let mut snapshot = get_snapshot_inner(&state);
+    let mut point = snapshot
+        .resume_point
+        .clone()
+        .filter(|p| p.id == id && !matches!(p.status.as_str(), "dismissed" | "resumed"))
+        .ok_or("续接记录已失效。")?;
     let mut prompt = None;
-    let mut rp = store.resume_point.clone();
-    if let Some(point) = rp.as_mut() {
-        if point.id != id {
-            return Err("续接记录已失效。".into());
+    match action.as_str() {
+        "resume" => prompt = Some(point.prompt),
+        "dismiss" => {
+            point.status = "dismissed".into();
+            point.interrupted_turn = None;
+            let mut store = state.store.lock().unwrap();
+            store.set_resume_point(Some(point))?;
+            snapshot = snapshot_from_store(&store);
         }
-        if action == "open" {
-            let snapshot = snapshot_from_store(&store);
-            if snapshot.active_account_id.as_deref() != Some(point.to_account_id.as_str())
+        "open" | "continue" => {
+            if snapshot.active_account_id.as_ref() != Some(&point.to_account_id)
                 || !snapshot
                     .runtime
                     .as_ref()
-                    .is_some_and(|r| r.auth_matches_active)
+                    .is_some_and(|r| r.auth_matches_active && r.token_usable)
             {
                 return Err("请先核对本机登录与当前账户。".into());
             }
-            crate::continuation::reopen(point)?;
-            return Ok(ResumeActionResult {
-                snapshot,
-                prompt: None,
-            });
+            if action == "open" {
+                crate::continuation::reopen(&point)?;
+                if point.status == "pending" {
+                    point.status = "opened".into();
+                    let mut store = state.store.lock().unwrap();
+                    store.set_resume_point(Some(point))?;
+                    snapshot = snapshot_from_store(&store);
+                }
+            } else {
+                crate::continuation::continue_once(&state, &point).await?;
+                snapshot = get_snapshot_inner(&state);
+            }
         }
-        if action == "dismiss" {
-            point.status = "dismissed".into();
-        } else {
-            prompt = Some(point.prompt.clone());
-            point.status = "resumed".into();
-        }
-        store.set_resume_point(Some(point.clone()))?;
+        _ => return Err("无效的续接操作。".into()),
     }
-    Ok(ResumeActionResult {
-        snapshot: snapshot_from_store(&store),
-        prompt,
-    })
+    Ok(ResumeActionResult { snapshot, prompt })
 }
 
 #[tauri::command]

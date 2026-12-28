@@ -1,3 +1,4 @@
+import { resetClock } from '../ui/src/components/ResetTimer';
 import { describe, it, expect, vi } from 'vitest';
 import { singleFlight, newest } from '../ui/src/hooks/useResource';
 import { matches } from '../ui/src/pages/Accounts';
@@ -52,5 +53,20 @@ describe('account display', () => {
   it('formats quota and token totals', () => {
     expect(formatTokens(1200)).toBe('1.2K');
     expect(formatTokens(1250000)).toBe('1.3M');
+  });
+});
+
+describe('quota countdown', () => {
+  it('keeps five-hour and weekly clocks independent and rounds the last fraction up', () => {
+    const now = Date.parse('2026-12-31T23:59:59Z');
+    expect(resetClock(now + 18_000_000, now)?.clock).toBe('05:00:00');
+    expect(resetClock(now + 604_800_000, now)).toEqual({ seconds: 604800, days: 7, clock: '00:00:00' });
+    expect(resetClock(now + 86_399_000, now)).toEqual({ seconds: 86399, days: 0, clock: '23:59:59' });
+    expect(resetClock(now + 1, now)?.clock).toBe('00:00:01');
+  });
+  it('handles resume from sleep, missing deadlines and expired data without rolling it forward', () => {
+    expect(resetClock(NaN, 3)).toBeNull();
+    expect(resetClock(0, 3)).toBeNull();
+    expect(resetClock(15000, 70000)?.seconds).toBe(0);
   });
 });

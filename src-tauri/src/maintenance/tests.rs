@@ -1,5 +1,5 @@
 use super::{
-    quota_guard::{low_windows, pick_backup},
+    quota_guard::{low_windows, ranked_backups},
     schedule::effective_interval,
     Maintenance,
 };
@@ -63,8 +63,8 @@ fn backup_picker_skips_low_exhausted_relogin_and_api_accounts() {
         exhausted,
         api,
     ];
-    assert_eq!(pick_backup(&accounts, "active", 15.0).unwrap().id, "best");
-    assert!(pick_backup(&accounts, "active", 85.0).is_none());
+    assert_eq!(ranked_backups(&accounts, "active", 15.0, 0)[0].id, "best");
+    assert!(ranked_backups(&accounts, "active", 85.0, 0).is_empty());
 }
 
 #[test]
@@ -122,4 +122,28 @@ fn automatic_switch_requires_recent_readings_and_a_still_low_source() {
     settings.auto_switch_on_low_quota = true;
     current.quota = account("a", 99.).quota;
     assert!(!eligible(&current, &backup, &settings, now));
+}
+
+#[test]
+fn expired_reading_never_triggers_a_switch_before_refresh() {
+    let now = crate::util::now_ms();
+    let mut a = account("a", 0.);
+    a.last_synced_at = Some(crate::util::date_from_ms(now - 5000));
+    a.quota
+        .as_mut()
+        .unwrap()
+        .primary
+        .as_mut()
+        .unwrap()
+        .resets_at = Some(crate::util::date_from_ms(now));
+    assert!(!super::quota_guard::fresh_quota(&a, now));
+}
+
+#[test]
+fn fresh_backup_beats_stale_high_balance() {
+    let now = crate::util::now_ms();
+    let mut fresh = account("fresh", 35.);
+    fresh.last_synced_at = Some(crate::util::date_from_ms(now));
+    let accounts = [account("stale", 99.), fresh];
+    assert_eq!(ranked_backups(&accounts, "active", 5., now)[0].id, "fresh");
 }

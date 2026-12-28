@@ -1,3 +1,4 @@
+import { ResetTimer } from '../components/ResetTimer';
 import { useEffect, useState } from 'react';
 import {
   BadgeCheck,
@@ -176,7 +177,7 @@ export function AccountDrawer({
                       key={i}
                       value={w.remainingPercent}
                       label={w.label.replace('窗口', '') + '剩余'}
-                      sublabel={w.resetsAt ? relativeTime(w.resetsAt) + '重置' : '实时额度'}
+                      sublabel={<ResetTimer reset={w.resetsAt} />}
                       size={i === 0 ? 'md' : 'sm'}
                       tone={w.remainingPercent <= 15 ? 'amber' : i === 0 ? 'cyan' : 'violet'}
                     />
@@ -210,9 +211,7 @@ export function AccountDrawer({
               <span>
                 <Clock3 size={14} /> 最近刷新
               </span>
-              <strong>
-                {account.lastRefreshedAt ? formatDateTime(account.lastRefreshedAt) : '未刷新'}
-              </strong>
+              <strong>{account.lastRefreshedAt ? formatDateTime(account.lastRefreshedAt) : '未刷新'}</strong>
               <small>同步于 {account.lastSyncedAt ? relativeTime(account.lastSyncedAt) : '尚未同步'}</small>
             </div>
             <div>
@@ -269,9 +268,7 @@ export function AccountDrawer({
             <div className="drawer-facts drawer-facts--compact">
               <div>
                 <span>认证方式</span>
-                <strong className="mono">
-                  {account.authMode === 'api_key' ? 'api_key' : 'oauth_pkce'}
-                </strong>
+                <strong className="mono">{account.authMode === 'api_key' ? 'api_key' : 'oauth_pkce'}</strong>
               </div>
               <div>
                 <span>Account ID</span>

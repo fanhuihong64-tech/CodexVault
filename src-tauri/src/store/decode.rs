@@ -178,6 +178,7 @@ fn decode_resume(rp: &Value, accounts: &[StoredAccount]) -> Option<ResumePoint> 
             .and_then(|v| v.as_str())
             .unwrap_or("pending")
             .to_string(),
+        interrupted_turn: opt_nonempty_str(rp, "interruptedTurn"),
         from_account_id: opt_nonempty_str(rp, "fromAccountId"),
         from_account_name: opt_nonempty_str(rp, "fromAccountName"),
         to_account_id: to_account_id.to_string(),

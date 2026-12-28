@@ -51,7 +51,9 @@ impl VaultStore {
                     as u32;
             }
             "theme" => match value.as_str() {
-                Some(theme @ ("system" | "light" | "dark")) => settings.theme = theme.to_owned(),
+                Some(theme @ ("system" | "light" | "dark" | "aurora")) => {
+                    settings.theme = theme.to_owned()
+                }
                 _ => return Err("外观设置无效。".into()),
             },
             _ => {}

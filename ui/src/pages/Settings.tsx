@@ -11,6 +11,7 @@ import {
   Laptop,
   Moon,
   Palette,
+  Orbit,
   RefreshCcw,
   RotateCcw,
   Settings2,
@@ -39,6 +40,7 @@ interface Props {
 const THEMES: { value: Settings['theme']; label: string; icon: React.ReactNode }[] = [
   { value: 'dark', label: '深色', icon: <Moon size={14} /> },
   { value: 'light', label: '浅色', icon: <Sun size={14} /> },
+  { value: 'aurora', label: '极光', icon: <Orbit size={14} /> },
   { value: 'system', label: '跟随系统', icon: <Laptop size={14} /> },
 ];
 
@@ -70,9 +72,7 @@ export function SettingsPage({
   const [passphrase, setPassphrase] = useState('');
   const [remembered, setRemembered] = useState(false);
   const [busy, setBusy] = useState<'export' | 'import' | 'snapshot' | null>(null);
-  const [backupNote, setBackupNote] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(
-    null,
-  );
+  const [backupNote, setBackupNote] = useState<{ tone: 'ok' | 'warn' | 'error'; text: string } | null>(null);
   const [snapshots, setSnapshots] = useState<BackupSnapshotInfo[]>([]);
 
   useEffect(() => {
@@ -176,9 +176,7 @@ export function SettingsPage({
                     <Palette size={16} /> 外观与主题
                   </h3>
                 </div>
-                <Pill tone="violet">
-                  {s.theme === 'dark' ? '深色' : s.theme === 'light' ? '浅色' : '跟随系统'}
-                </Pill>
+                <Pill tone="violet">{THEMES.find((t) => t.value === s.theme)?.label}</Pill>
               </div>
               <div className="theme-options">
                 {THEMES.map((theme) => (
@@ -186,6 +184,7 @@ export function SettingsPage({
                     key={theme.value}
                     type="button"
                     data-theme={theme.value}
+                    aria-pressed={s.theme === theme.value}
                     className={cn('theme-option', s.theme === theme.value && 'is-active')}
                     onClick={() => onUpdate({ theme: theme.value })}
                     disabled={saving}
@@ -446,7 +445,7 @@ export function SettingsPage({
               />
               <Toggle
                 label="切换后尝试打开原会话"
-                hint="仅在重启并核对登录后打开最近的线程。不会自动发送指令。"
+                hint="核实登录和会话后打开。因额度中断时，可在总览确认只读续接。"
                 checked={!!s.reopenThreadAfterSwitch}
                 onChange={(v) => onUpdate({ reopenThreadAfterSwitch: v })}
                 disabled={saving}
@@ -533,8 +532,7 @@ export function SettingsPage({
                     {snapshot.name.replace(/^pre-switch-/, '').replace(/\.snapshot$/, '')}
                   </span>
                   <small>
-                    {formatDate(snapshot.createdAt)} · {Math.max(1, Math.round(snapshot.sizeBytes / 1024))}{' '}
-                    KB
+                    {formatDate(snapshot.createdAt)} · {Math.max(1, Math.round(snapshot.sizeBytes / 1024))} KB
                   </small>
                   <button
                     type="button"

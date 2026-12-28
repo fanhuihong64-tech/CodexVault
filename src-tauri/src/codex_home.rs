@@ -205,7 +205,7 @@ pub fn atomic_write_codex_file(file_path: &Path, content: &str) -> std::io::Resu
     })
 }
 
-fn normalize_codex_cwd(value: Option<&str>) -> Option<String> {
+pub(crate) fn normalize_codex_cwd(value: Option<&str>) -> Option<String> {
     let s = value?;
     let stripped = s.strip_prefix(r"\\?\").unwrap_or(s).trim();
     if stripped.is_empty() {
@@ -234,49 +234,53 @@ fn read_from_sqlite(codex_home: &Path) -> Option<TaskCheckpoint> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = rusqlite::Connection::open_with_flags(&db_path, flags).ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(400));
-    let extended_sql = "SELECT id, title, cwd, updated_at, rollout_path, name, preview, updated_at_ms, recency_at_ms FROM threads WHERE archived = 0 ORDER BY COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000) DESC LIMIT 3";
-    let mid_sql = "SELECT id, title, cwd, updated_at, rollout_path FROM threads WHERE archived = 0 ORDER BY updated_at DESC LIMIT 3";
-    let old_sql = "SELECT id, title, cwd, updated_at, rollout_path FROM threads ORDER BY updated_at DESC LIMIT 3";
-
-    if let Some(task) = try_query(&conn, extended_sql, true) {
-        return Some(task);
+    let columns: Vec<String> = conn
+        .prepare("PRAGMA table_info(threads)")
+        .ok()?
+        .query_map([], |row| row.get(1))
+        .ok()?
+        .flatten()
+        .collect();
+    let has = |key: &str| columns.iter().any(|v| v == key);
+    let column = |key: &'static str| if has(key) { key } else { "NULL" };
+    let mut filters = vec!["id IS NOT NULL"];
+    if has("archived") {
+        filters.push("COALESCE(archived,0)=0");
     }
-    if let Some(task) = try_query(&conn, mid_sql, false) {
-        return Some(task);
+    if has("parent_thread_id") {
+        filters.push("parent_thread_id IS NULL");
     }
-    try_query(&conn, old_sql, false)
-}
-
-fn try_query(conn: &rusqlite::Connection, sql: &str, extended: bool) -> Option<TaskCheckpoint> {
-    let mut stmt = conn.prepare(sql).ok()?;
-    let col_count = if extended { 9 } else { 5 };
-    let mut rows = stmt.query([]).ok()?;
-    let mut first: Option<Vec<rusqlite::types::Value>> = None;
-    let mut count = 0;
-    while let Ok(Some(row)) = rows.next() {
-        let mut vals = Vec::with_capacity(col_count);
-        let mut ok = true;
-        for i in 0..col_count {
-            match row.get::<usize, rusqlite::types::Value>(i) {
-                Ok(v) => vals.push(v),
-                Err(_) => {
-                    ok = false;
-                    break;
-                }
-            }
-        }
-        if !ok {
-            continue;
-        }
-        if first.is_none() {
-            first = Some(vals);
-        }
-        count += 1;
-        if count >= 3 {
-            break;
-        }
+    if has("source") {
+        filters.push("LOWER(COALESCE(source,'')) NOT LIKE '%subagent%'");
     }
-    let vals = first?;
+    let fields = [
+        "id",
+        "title",
+        "cwd",
+        "updated_at",
+        "rollout_path",
+        "name",
+        "preview",
+        "updated_at_ms",
+        "recency_at_ms",
+    ]
+    .map(column);
+    let query = format!(
+        "SELECT {} FROM threads WHERE {}
+        ORDER BY COALESCE({}, {}, {} * 1000, 0) DESC, id DESC LIMIT 1",
+        fields.join(", "),
+        filters.join(" AND "),
+        fields[8],
+        fields[7],
+        fields[3]
+    );
+    let vals = conn
+        .query_row(&query, [], |row| {
+            (0..9)
+                .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .ok()?;
     let to_json = |v: &rusqlite::types::Value| -> Value {
         match v {
             rusqlite::types::Value::Null => Value::Null,
@@ -297,18 +301,13 @@ fn try_query(conn: &rusqlite::Connection, sql: &str, extended: bool) -> Option<T
     let updated_raw = j.get(3).cloned().unwrap_or(Value::Null);
     let rollout_path = j.get(4).and_then(|v| v.as_str()).map(|s| s.to_string());
 
-    let (name, preview, updated_val) = if extended {
-        (
-            text_of(j.get(5)),
-            text_of(j.get(6)),
-            j.get(8)
-                .filter(|v| !v.is_null())
-                .or_else(|| j.get(7))
-                .cloned(),
-        )
-    } else {
-        (None, None, Some(updated_raw.clone()))
-    };
+    let name = text_of(j.get(5));
+    let preview = text_of(j.get(6));
+    let updated_val = j
+        .get(8)
+        .filter(|v| !v.is_null())
+        .or_else(|| j.get(7))
+        .cloned();
     let preview_line = preview
         .and_then(|p| p.lines().next().map(|l| l.trim().to_string()))
         .filter(|s| !s.is_empty());
@@ -316,13 +315,15 @@ fn try_query(conn: &rusqlite::Connection, sql: &str, extended: bool) -> Option<T
         .or(title_raw)
         .or(preview_line)
         .unwrap_or_else(|| "未命名任务".into());
-    let updated_at = parse_time_to_iso(updated_val.as_ref()).or_else(|| {
-        if updated_raw.is_string() {
-            updated_raw.as_str().map(|s| s.to_string())
-        } else {
-            None
-        }
-    });
+    let updated_at = parse_time_to_iso(updated_val.as_ref())
+        .or_else(|| parse_time_to_iso(Some(&updated_raw)))
+        .or_else(|| {
+            if updated_raw.is_string() {
+                updated_raw.as_str().map(|s| s.to_string())
+            } else {
+                None
+            }
+        });
     Some(TaskCheckpoint {
         thread_id: if id.is_empty() { None } else { Some(id) },
         title,
@@ -373,6 +374,14 @@ fn latest_session_file(sessions_dir: &Path) -> Option<TaskCheckpoint> {
         }
     }
     best.map(|(path, mtime)| TaskCheckpoint {
+        thread_id: path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| s.starts_with("rollout-"))
+            .and_then(|s| s.get(s.len().checked_sub(36)?..))
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .filter(|id| !id.is_nil())
+            .map(|id| id.to_string()),
         title: "最近 Codex 会话".into(),
         updated_at: Some(date_from_ms(mtime as i64)),
         rollout_path: Some(path.to_string_lossy().to_string()),
@@ -386,8 +395,12 @@ pub fn read_task_checkpoint(
     session_files: u32,
     archived_files: u32,
 ) -> TaskCheckpoint {
-    let found =
-        read_from_sqlite(codex_home).or_else(|| latest_session_file(&codex_home.join("sessions")));
+    // A known index with no eligible rows must not resurrect a child or archived thread.
+    let found = if database(codex_home, "state").is_some() {
+        read_from_sqlite(codex_home)
+    } else {
+        latest_session_file(&codex_home.join("sessions"))
+    };
     match found {
         Some(mut task) => {
             task.session_files = session_files;
@@ -436,6 +449,23 @@ pub fn build_resume_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_skips_archived_and_child_threads_across_schema_versions() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        let db = rusqlite::Connection::open(root.join("state_5.sqlite")).unwrap();
+        db.execute_batch("CREATE TABLE threads(id TEXT, archived INTEGER, updated_at_ms INTEGER, source TEXT, title TEXT);
+            INSERT INTO threads VALUES('old',0,1,'vscode','a'),('main',0,5,'vscode','b'),('child',0,6,'subagent','c'),('closed',1,9,'vscode','d');").unwrap();
+        assert_eq!(
+            read_from_sqlite(&root).unwrap().thread_id.as_deref(),
+            Some("main")
+        );
+        db.execute_batch("UPDATE threads SET archived=1;").unwrap();
+        assert!(read_from_sqlite(&root).is_none());
+        drop(db);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn newest_numeric_database_is_tracked() {

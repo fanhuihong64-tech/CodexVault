@@ -4,6 +4,7 @@ import './styles/base.css';
 import './styles/workspace.css';
 import './styles/details.css';
 import './styles/motion.css';
+import './styles/aurora.css';
 import { App } from './App';
 
 function syncMotion() {

@@ -1,0 +1,197 @@
+/* The thin ring measures time independently of the quota bar. */
+.reset-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.clock-digits {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.clock-day {
+  font-weight: 600;
+}
+.reset-clock.waiting {
+  color: var(--warn);
+}
+.quota .reset-clock {
+  color: #fff;
+  height: 28px;
+  padding: 0 9px 0 6px;
+  border-radius: 9px;
+  background: linear-gradient(115deg, #0c15453d, #24265d22);
+  box-shadow: inset 0 0 0 1px #ebfaff30;
+}
+.quota .reset-clock.unknown {
+  padding-inline: 9px;
+  color: #e2e6ff;
+}
+.hero-clock svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: #bbfaff;
+  stroke-linecap: round;
+  stroke-width: 1.85;
+}
+.hero-clock .clock-digits {
+  font-size: 14px;
+}
+.hero-clock .clock-label {
+  opacity: 0.88;
+  font-size: 11px;
+}
+.hero-clock .clock-day {
+  color: #c2fbff;
+}
+.hero-clock.waiting {
+  color: #ffeabf;
+}
+@media (max-width: 1100px) {
+  .quota .reset-clock {
+    padding: 0 5px;
+    gap: 3px;
+  }
+  .hero-clock .clock-digits {
+    font-size: 13px;
+  }
+  .hero-clock svg {
+    width: 15px;
+    height: 15px;
+  }
+  .hero-clock .clock-label {
+    font-size: 10px;
+  }
+  .balance .reset-clock {
+    font-size: 11px;
+  }
+}
+.theme-option[data-theme='aurora'] .theme-option__preview {
+  background: linear-gradient(135deg, #092032, #167c85, #344581);
+}
+.theme-option[data-theme='aurora'] .theme-option__surface {
+  background: #0b2639;
+}
+.theme-option[data-theme='aurora'] .theme-option__surface:after {
+  background: #61e6cd;
+  box-shadow:
+    0 13px #5696db80,
+    0 25px #5696db80;
+}
+:root[data-aurora] {
+  --bg: #07111e;
+  --panel: #0e1f30;
+  --rail: #091726;
+  --sub: #142b40;
+  --ink: #e9f8ff;
+  --text: #bfd6e8;
+  --muted: #92acc4;
+  --line: #20394c;
+  --accent: #5ae3d3;
+  --primary: #11716c;
+  --wash: #103937;
+  --blue: #74a5ff;
+  --good: #73e8ae;
+  --warn: #ffd18a;
+  --danger: #ff91a4;
+  --shadow: 0 8px 30px #010a1721;
+}
+:root[data-aurora] .stage {
+  background:
+    radial-gradient(ellipse 51% 380px at 91% 0%, #24579752, transparent),
+    radial-gradient(ellipse 65% 460px at 10% -8%, #13887742, transparent),
+    linear-gradient(122deg, transparent 62%, #293a7040);
+}
+:root[data-aurora] .feature {
+  background:
+    radial-gradient(ellipse 55% 92% at 94% 3%, #2fe4c5, #1989a5 47%, transparent 88%),
+    radial-gradient(ellipse 54% 83% at 53% 14%, #476bcd, transparent 90%),
+    linear-gradient(120deg, #102648, #194b90 52%, #106d78);
+  box-shadow:
+    inset 0 0 0 1px #aafcff29,
+    0 12px 26px -12px #09796c48;
+}
+:root[data-aurora] .card {
+  background: linear-gradient(142deg, #11263a, #0e2030 56%, #0c1b2d);
+}
+:root[data-aurora] .nav-item[aria-current] {
+  box-shadow: inset 3px 0 var(--accent);
+}
+:root[data-aurora] .plot i {
+  box-shadow: 0 0 12px currentColor;
+}
+:root[data-aurora] .plot svg > path[stroke-dasharray] {
+  stroke: #335269;
+}
+:root[data-aurora] .hero-clock svg {
+  stroke: #87fff2;
+}
+.theme-option__label {
+  gap: 4px;
+}
+
+.continuation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: linear-gradient(106deg, var(--wash), var(--panel) 63%);
+}
+.resume-caption {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.resume-caption b {
+  font-size: 14px;
+  color: var(--ink);
+}
+.resume-caption span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.resume-glyph {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--accent);
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  margin-right: 3px;
+}
+.resume-topic {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  max-height: 6em;
+  overflow: auto;
+}
+
+.clock-seconds {
+  display: inline-block;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .clock-seconds {
+    animation: clock-step 240ms cubic-bezier(0.22, 0.7, 0.15, 1);
+  }
+}
+@keyframes clock-step {
+  from {
+    transform: translateY(-2px);
+    color: #9afcef;
+  }
+  to {
+    transform: translateY(0);
+    color: inherit;
+  }
+}

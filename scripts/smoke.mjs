@@ -38,7 +38,9 @@ try {
   async function shot(name) {
     await page.waitForTimeout(380);
     const overflow = await page
-      .locator('main, .card, .modal, .page, .feature, .rail, .account-drawer')
+      .locator(
+        'main, .card, .modal, .page, .feature, .rail, .account-drawer, .continuation, .quota, .balance',
+      )
       .evaluateAll((nodes) =>
         nodes
           .filter((x) => x.scrollWidth > x.clientWidth + 2)
@@ -51,6 +53,17 @@ try {
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator('.plot').waitFor();
   await shot('overview');
+  const digits = page.locator('.hero-clock .clock-digits');
+  const initial = await digits.allTextContents();
+  assert.equal(initial.length, 2);
+  await page.waitForFunction(
+    (before) =>
+      Array.from(document.querySelectorAll('.hero-clock .clock-digits')).every(
+        (el, i) => el.textContent !== before[i],
+      ),
+    initial,
+  );
+  assert.equal(await page.locator('.hero-clock .clock-day').count(), 1);
   const animations = () =>
     page.evaluate(() =>
       document
@@ -140,6 +153,25 @@ try {
   await shot('diagnostics');
   await nav('设置');
   await shot('settings');
+  await click('极光');
+  await page.locator('html[data-aurora]').waitFor();
+  await nav('总览');
+  await shot('aurora');
+  await page.setViewportSize({ width: 940, height: 640 });
+  await shot('aurora-compact');
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await click('只读续接');
+  await shot('continue');
+  await click('取消');
+  await click('只读续接');
+  await click('确认续接一次');
+  await page.getByText('已完成一轮只读分析 · ', { exact: false }).first().waitFor();
+  assert.equal(await button('只读续接').count(), 0);
+  await click('忽略续接');
+  await page.locator('.continuation').waitFor({ state: 'detached' });
+  await nav('设置');
+  await click('浅色');
+  await page.locator('html[data-theme=light]').waitFor();
   await click('额度');
   await shot('limits');
   await click('自动维护');

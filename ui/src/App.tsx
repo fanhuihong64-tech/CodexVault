@@ -93,6 +93,7 @@ export function App() {
                   v.setPage(p);
                 }}
                 resume={v.resumeAction}
+                resuming={v.resuming}
               />
             )}
             {page === 'accounts' && <AccountsPage {...accounts} />}
