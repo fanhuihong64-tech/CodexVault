@@ -1,4 +1,3 @@
-import { useEffect, useRef, useState } from 'react';
 import type { AccountView, QuotaWindow } from './types';
 
 export function cn(...parts: Array<string | false | null | undefined>): string {
@@ -13,11 +12,6 @@ export function formatTokens(value: number): string {
   return String(Math.round(value));
 }
 
-export function formatPercent(value: number, digits = 0): string {
-  if (!Number.isFinite(value)) return '—';
-  return `${value.toFixed(digits)}%`;
-}
-
 export function formatDurationMinutes(minutes?: number): string {
   if (minutes == null || !Number.isFinite(minutes)) return '—';
   if (minutes <= 0) return '即将耗尽';
@@ -25,36 +19,6 @@ export function formatDurationMinutes(minutes?: number): string {
   const hours = Math.floor(minutes / 60);
   const rest = Math.round(minutes % 60);
   return rest ? `${hours} 小时 ${rest} 分` : `${hours} 小时`;
-}
-
-/** Eases a number toward its target so quota jumps read like a live meter. */
-export function useAnimatedNumber(target: number, duration = 700): number {
-  const [value, setValue] = useState(target);
-  const fromRef = useRef(target);
-  const rafRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const from = fromRef.current;
-    if (from === target) return;
-    const started = performance.now();
-    const step = (now: number) => {
-      const t = Math.min(1, (now - started) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setValue(from + (target - from) * eased);
-      if (t < 1) {
-        rafRef.current = requestAnimationFrame(step);
-      } else {
-        fromRef.current = target;
-      }
-    };
-    rafRef.current = requestAnimationFrame(step);
-    return () => {
-      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
-      fromRef.current = target;
-    };
-  }, [target, duration]);
-
-  return value;
 }
 
 export function accountName(account: AccountView): string {
@@ -65,16 +29,9 @@ export function initials(name: string): string {
   const clean = name.trim();
   if (!clean) return 'CV';
   const parts = clean.split(/[\s@._-]+/).filter(Boolean);
+  if (!parts.length) return 'CV';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-}
-
-export function maskEmail(email?: string): string {
-  if (!email) return '未绑定邮箱';
-  const [name, domain] = email.split('@');
-  if (!domain) return email;
-  if (name.length <= 2) return name[0] + '••@' + domain;
-  return name.slice(0, 2) + '•••@' + domain;
 }
 
 export function formatDate(value?: string, fallback = '—'): string {

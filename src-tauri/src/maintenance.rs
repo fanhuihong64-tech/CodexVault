@@ -15,10 +15,10 @@ use crate::store::{account_needs_relogin, VaultStore};
 use crate::switching;
 use crate::util;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 pub const EVENT_SNAPSHOT: &str = "vault://snapshot";
 pub const EVENT_MONITOR: &str = "vault://monitor";
@@ -102,7 +102,9 @@ fn codex_log_signature() -> (i64, u64) {
     let mut latest = 0i64;
     let mut size = 0u64;
     let mut scan = |path: &std::path::Path| {
-        let Ok(meta) = std::fs::metadata(path) else { return };
+        let Ok(meta) = std::fs::metadata(path) else {
+            return;
+        };
         if meta.is_file() {
             latest = latest.max(file_mtime_ms(&meta));
             size = size.wrapping_add(meta.len());
@@ -135,72 +137,37 @@ struct AutoSwitchMemory {
 pub struct Maintenance {
     /// Wakes the heartbeat immediately after a settings change or manual refresh.
     pub wake: tokio::sync::Notify,
-    switching: AtomicBool,
-    operations: AtomicUsize,
+    gate: RwLock<()>,
     monitor: Mutex<MonitorState>,
     last_auto_switch: Mutex<Option<AutoSwitchMemory>>,
-}
-
-pub struct OperationGuard<'a> {
-    counter: &'a AtomicUsize,
-}
-
-impl Drop for OperationGuard<'_> {
-    fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::SeqCst);
-    }
-}
-
-pub struct SwitchGuard<'a> {
-    flag: &'a AtomicBool,
-}
-
-impl Drop for SwitchGuard<'_> {
-    fn drop(&mut self) {
-        self.flag.store(false, Ordering::SeqCst);
-    }
 }
 
 impl Maintenance {
     pub fn new() -> Self {
         Self {
             wake: tokio::sync::Notify::new(),
-            switching: AtomicBool::new(false),
-            operations: AtomicUsize::new(0),
+            gate: RwLock::new(()),
             monitor: Mutex::new(MonitorState::default()),
             last_auto_switch: Mutex::new(None),
         }
     }
 
     pub fn is_switching(&self) -> bool {
-        self.switching.load(Ordering::SeqCst)
+        self.gate.try_read().is_err()
     }
 
-    /// Serializes destructive commands against an in-progress account switch.
-    pub fn operation(&self) -> Result<OperationGuard<'_>, String> {
-        if self.is_switching() {
-            return Err("正在切换账户，请稍候。".into());
-        }
-        self.operations.fetch_add(1, Ordering::SeqCst);
-        Ok(OperationGuard { counter: &self.operations })
+    /// Concurrent reads and refreshes exclude the entire account switch.
+    /// Admission is atomic; the guard can be held across async work.
+    pub fn operation(&self) -> Result<RwLockReadGuard<'_, ()>, String> {
+        self.gate
+            .try_read()
+            .map_err(|_| "正在切换账户，请稍候。".into())
     }
 
-    /// Excludes an account from destructive commands while a switch runs.
-    pub fn try_account(&self, _account_id: &str) -> Result<(), String> {
-        if self.is_switching() {
-            return Err("正在切换账户，请稍候。".into());
-        }
-        Ok(())
-    }
-
-    pub fn begin_switch(&self) -> Result<SwitchGuard<'_>, String> {
-        if self.operations.load(Ordering::SeqCst) > 0 {
-            return Err("有其他操作正在进行，请稍候再切换账户。".into());
-        }
-        self.switching
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map_err(|_| "正在切换账户，请稍候。".to_string())?;
-        Ok(SwitchGuard { flag: &self.switching })
+    pub fn begin_switch(&self) -> Result<RwLockWriteGuard<'_, ()>, String> {
+        self.gate
+            .try_write()
+            .map_err(|_| "其他操作正在进行，请稍后再切换账户。".into())
     }
 
     fn touch(&self, id: &str, at_ms: i64) {
@@ -281,14 +248,22 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         now - mon.last_process_check >= PROCESS_CACHE_MS
     };
     if sample_signals {
+        let Ok(_operation) = state.maintenance.operation() else {
+            return;
+        };
         // Process enumeration and log stat both hit the filesystem; sample them
         // without holding the monitor lock.
         let running = process::detect_codex_processes().running;
         let signature = codex_log_signature();
-        let rollout_sig = crate::fusion::rollout_signature(&crate::codex_home::resolve_shared_codex_home());
+        let rollout_sig =
+            crate::fusion::rollout_signature(&crate::codex_home::resolve_shared_codex_home());
         let rollout_changed = {
             let mut mon = state.maintenance.monitor.lock().unwrap();
-            if mon.codex_running && mon.log_signature.is_some_and(|previous| previous != signature) {
+            if mon.codex_running
+                && mon
+                    .log_signature
+                    .is_some_and(|previous| previous != signature)
+            {
                 mon.last_activity_ms = now;
             }
             mon.codex_running = running;
@@ -467,7 +442,11 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
             name,
             live,
             in_flight: mon.in_flight.contains(&plan.id),
-            last_attempt_at: mon.last_attempt.get(&plan.id).copied().map(util::date_from_ms),
+            last_attempt_at: mon
+                .last_attempt
+                .get(&plan.id)
+                .copied()
+                .map(util::date_from_ms),
             next_refresh_at: mon
                 .next_due
                 .get(&plan.id)
@@ -493,7 +472,8 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
         last_refresh_at: mon.last_refresh_at.clone(),
         last_refresh_duration_ms: mon.last_refresh_duration_ms,
         recent_durations_ms: mon.durations.clone(),
-        last_activity_at: (mon.last_activity_ms > 0).then(|| util::date_from_ms(mon.last_activity_ms)),
+        last_activity_at: (mon.last_activity_ms > 0)
+            .then(|| util::date_from_ms(mon.last_activity_ms)),
         last_error: mon.last_error.clone(),
         accounts: list,
     }
@@ -524,7 +504,10 @@ fn emit_monitor(app: &AppHandle, state: &AppState, force: bool) {
 
 /// Manual / batch refresh. Runs up to three accounts in parallel and, when every
 /// account was refreshed, applies the automatic low-quota guard.
-pub async fn refresh_accounts(app: &AppHandle, account_id: Option<String>) -> Result<RefreshResult, String> {
+pub async fn refresh_accounts(
+    app: &AppHandle,
+    account_id: Option<String>,
+) -> Result<RefreshResult, String> {
     let state = app.state::<AppState>();
     if state.maintenance.is_switching() {
         return Err("正在切换账户，请稍候。".into());
@@ -533,7 +516,9 @@ pub async fn refresh_accounts(app: &AppHandle, account_id: Option<String>) -> Re
         let store = state.store.lock().unwrap();
         match &account_id {
             Some(id) => {
-                let account = store.get_account(id).ok_or_else(|| "账户不存在或已被移除。".to_string())?;
+                let account = store
+                    .get_account(id)
+                    .ok_or_else(|| "账户不存在或已被移除。".to_string())?;
                 if account.auth_mode != "oauth" {
                     return Err("该账户不支持同步 OAuth 额度。".into());
                 }
@@ -679,18 +664,26 @@ pub async fn switch(
 }
 
 fn low_windows(account: &StoredAccount, threshold: f64) -> Vec<QuotaWindow> {
-    let Some(quota) = &account.quota else { return Vec::new() };
+    let Some(quota) = &account.quota else {
+        return Vec::new();
+    };
     [&quota.primary, &quota.secondary]
         .into_iter()
         .flatten()
         .filter(|w| {
-            w.limit_reached == Some(true) || w.used_percent >= 100.0 || w.remaining_percent <= threshold
+            w.limit_reached == Some(true)
+                || w.used_percent >= 100.0
+                || w.remaining_percent <= threshold
         })
         .cloned()
         .collect()
 }
 
-fn pick_backup(accounts: &[StoredAccount], exclude_id: &str, threshold: f64) -> Option<StoredAccount> {
+fn pick_backup(
+    accounts: &[StoredAccount],
+    exclude_id: &str,
+    threshold: f64,
+) -> Option<StoredAccount> {
     accounts
         .iter()
         .filter(|a| {
@@ -710,7 +703,11 @@ fn pick_backup(accounts: &[StoredAccount], exclude_id: &str, threshold: f64) -> 
             }
             Some((lowest, a.clone()))
         })
-        .max_by(|left, right| left.0.partial_cmp(&right.0).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|left, right| {
+            left.0
+                .partial_cmp(&right.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .map(|(_, account)| account)
 }
 
@@ -743,7 +740,11 @@ async fn enforce_quota_guard(app: &AppHandle, state: &AppState) -> Option<AutoSw
     }
     let threshold = settings.auto_switch_threshold;
     let invalid = account_needs_relogin(current);
-    let windows = if invalid { Vec::new() } else { low_windows(current, threshold) };
+    let windows = if invalid {
+        Vec::new()
+    } else {
+        low_windows(current, threshold)
+    };
     let quota_low = current.quota.as_ref().is_some_and(|q| q.limit_reached);
     if !invalid {
         if current.status != "ok" || current.quota.is_none() {
@@ -763,13 +764,23 @@ async fn enforce_quota_guard(app: &AppHandle, state: &AppState) -> Option<AutoSw
     } else {
         let parts: Vec<String> = windows
             .iter()
-            .map(|w| format!("{}:{}:{}", w.kind, w.remaining_percent, w.resets_at.clone().unwrap_or_default()))
+            .map(|w| {
+                format!(
+                    "{}:{}:{}",
+                    w.kind,
+                    w.remaining_percent,
+                    w.resets_at.clone().unwrap_or_default()
+                )
+            })
             .collect();
         format!("{active_id}:{}", parts.join("|"))
     };
     let now = util::now_ms();
     if let Some(last) = state.maintenance.last_auto_switch.lock().unwrap().as_ref() {
-        if last.from_id == active_id && last.signature == signature && now - last.at_ms < AUTO_SWITCH_COOLDOWN_MS {
+        if last.from_id == active_id
+            && last.signature == signature
+            && now - last.at_ms < AUTO_SWITCH_COOLDOWN_MS
+        {
             return Some(AutoSwitchOutcome {
                 switched: false,
                 reason: "cooldown".into(),
@@ -875,7 +886,10 @@ fn maybe_notify_low_quota(app: &AppHandle, state: &AppState) {
         (
             "error",
             "账户需要重新登录",
-            format!("{} 的登录已失效，请重新授权后同步额度。", service::display_name(&account)),
+            format!(
+                "{} 的登录已失效，请重新授权后同步额度。",
+                service::display_name(&account)
+            ),
         )
     } else {
         (
@@ -920,7 +934,9 @@ async fn run_network_guard(app: &AppHandle, state: &AppState, now: i64) {
     if !due {
         return;
     }
-    let Some(proxy) = netutil::detect_system_proxy() else { return };
+    let Some(proxy) = netutil::detect_system_proxy() else {
+        return;
+    };
     let listening = netutil::check_tcp_reachable(Some(&proxy.url), 1200);
     if listening {
         if settings.auto_restart_proxy {
@@ -955,7 +971,8 @@ async fn run_network_guard(app: &AppHandle, state: &AppState, now: i64) {
         let should_repair = {
             let mut mon = state.maintenance.monitor.lock().unwrap();
             mon.reconnect_streak += 1;
-            mon.repair_times.retain(|time| now - *time < REPAIR_WINDOW_MS);
+            mon.repair_times
+                .retain(|time| now - *time < REPAIR_WINDOW_MS);
             if mon.reconnect_streak >= 2
                 && now - mon.last_repair_ms >= REPAIR_COOLDOWN_MS
                 && mon.repair_times.len() < MAX_REPAIRS_PER_WINDOW
@@ -1009,7 +1026,8 @@ async fn run_network_guard(app: &AppHandle, state: &AppState, now: i64) {
     } else if settings.auto_restart_proxy {
         let should_restart = {
             let mut mon = state.maintenance.monitor.lock().unwrap();
-            mon.proxy_restart_times.retain(|time| now - *time < PROXY_RESTART_WINDOW_MS);
+            mon.proxy_restart_times
+                .retain(|time| now - *time < PROXY_RESTART_WINDOW_MS);
             if now - mon.last_proxy_restart_ms >= PROXY_RESTART_COOLDOWN_MS
                 && mon.proxy_restart_times.len() < MAX_PROXY_RESTARTS_PER_HOUR
             {
@@ -1070,6 +1088,22 @@ mod tests {
     }
 
     #[test]
+    fn switching_and_updates_are_mutually_exclusive() {
+        let state = Maintenance::new();
+        let a = state.operation().unwrap();
+        let b = state.operation().unwrap();
+        assert!(state.begin_switch().is_err());
+        drop(a);
+        assert!(state.begin_switch().is_err());
+        drop(b);
+        let guard = state.begin_switch().unwrap();
+        assert!(state.operation().is_err());
+        assert!(state.begin_switch().is_err());
+        drop(guard);
+        assert!(state.operation().is_ok());
+    }
+
+    #[test]
     fn backup_picker_skips_low_exhausted_relogin_and_api_accounts() {
         let mut relogin = account("relogin", 90.0);
         relogin.status = "reauth".into();
@@ -1097,9 +1131,23 @@ mod tests {
     fn low_windows_cover_threshold_and_limit_reached() {
         let mut target = account("a", 20.0);
         assert!(low_windows(&target, 15.0).is_empty());
-        target.quota.as_mut().unwrap().primary.as_mut().unwrap().remaining_percent = 12.0;
+        target
+            .quota
+            .as_mut()
+            .unwrap()
+            .primary
+            .as_mut()
+            .unwrap()
+            .remaining_percent = 12.0;
         assert_eq!(low_windows(&target, 15.0).len(), 1);
-        target.quota.as_mut().unwrap().primary.as_mut().unwrap().limit_reached = Some(true);
+        target
+            .quota
+            .as_mut()
+            .unwrap()
+            .primary
+            .as_mut()
+            .unwrap()
+            .limit_reached = Some(true);
         assert_eq!(low_windows(&target, 15.0).len(), 1);
     }
 

@@ -71,15 +71,7 @@ fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
-pub fn codex_home() -> PathBuf {
-    if let Ok(raw) = std::env::var("CODEX_HOME") {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    crate::util::home_dir().join(".codex")
-}
+pub use crate::codex_home::resolve_shared_codex_home as codex_home;
 
 pub fn log_sources() -> Vec<CodexLogSource> {
     let mut sources = Vec::new();
@@ -120,14 +112,14 @@ pub fn log_sources() -> Vec<CodexLogSource> {
             detail: None,
         });
     }
-    let sqlite_path = codex_home().join("logs_2.sqlite");
+    let sqlite_path = crate::codex_home::database(&codex_home(),"logs").unwrap_or_else(||codex_home().join("logs_2.sqlite"));
     let sqlite_available = sqlite_path.is_file();
     sources.push(CodexLogSource {
         key: "sqlite".into(),
         label: "核心日志数据库".into(),
         path: sqlite_path.to_string_lossy().to_string(),
         available: sqlite_available,
-        detail: if sqlite_available { None } else { Some("未找到 logs_2.sqlite".into()) },
+        detail: if sqlite_available { None } else { Some("未找到日志数据库".into()) },
     });
     sources
 }
@@ -354,7 +346,7 @@ fn merge_error(map: &mut HashMap<String, CodexErrorEntry>, at: &str, level: &str
 }
 
 fn read_sqlite_rows(codex_home: &Path, since_ms: Option<i64>) -> Vec<(String, String, String, String, String)> {
-    let path = codex_home.join("logs_2.sqlite");
+    let Some(path) = crate::codex_home::database(codex_home,"logs") else {return Vec::new()};
     if !path.is_file() {
         return Vec::new();
     }

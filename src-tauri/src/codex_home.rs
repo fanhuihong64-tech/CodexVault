@@ -6,15 +6,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-pub const CODEX_TRACKED_FILES: [&str; 8] = [
-    "state_5.sqlite",
-    "thread_history_1.sqlite",
+const CODEX_TRACKED_FILES: [&str; 5] = [
     "session_index.jsonl",
     ".codex-global-state.json",
     ".codex-global-state.sqlite",
     "config.toml",
     "sqlite/codex.db",
-    "turn_metadata_1.sqlite",
 ];
 
 #[derive(Debug, Clone, Default)]
@@ -24,7 +21,10 @@ pub struct HistoryInspection {
 }
 
 pub fn resolve_shared_codex_home() -> PathBuf {
-    let raw = std::env::var("CODEX_HOME").ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let raw = std::env::var("CODEX_HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let base = match raw {
         Some(v) => PathBuf::from(v),
         None => home_dir().join(".codex"),
@@ -34,6 +34,27 @@ pub fn resolve_shared_codex_home() -> PathBuf {
 
 pub fn resolve_shared_auth_path() -> PathBuf {
     resolve_shared_codex_home().join("auth.json")
+}
+
+/// Match exact versioned filenames only. Never pick a WAL, backup or journal.
+pub fn database(home: &Path, prefix: &str) -> Option<PathBuf> {
+    let prefix = format!("{prefix}_");
+    fs::read_dir(home)
+        .ok()?
+        .flatten()
+        .filter_map(|item| {
+            let name = item.file_name();
+            let digits = name
+                .to_str()?
+                .strip_prefix(&prefix)?
+                .strip_suffix(".sqlite")?;
+            if !digits.bytes().all(|b| b.is_ascii_digit()) || !item.file_type().ok()?.is_file() {
+                return None;
+            }
+            Some((digits.parse::<u32>().ok()?, item.path()))
+        })
+        .max_by_key(|item| item.0)
+        .map(|item| item.1)
 }
 
 fn count_files(dir: &Path) -> u32 {
@@ -88,8 +109,22 @@ pub fn inspect_history(codex_home: &Path) -> HistoryInspection {
     for name in CODEX_TRACKED_FILES {
         tracked.insert(name.to_string(), stat_signature(&codex_home.join(name)));
     }
-    let db_present = tracked.get("state_5.sqlite").map(|s| s != "missing").unwrap_or(false);
-    let config_present = tracked.get("config.toml").map(|s| s != "missing").unwrap_or(false);
+    let state_db = database(codex_home, "state");
+    let db_present = state_db.is_some();
+    for path in [
+        state_db,
+        database(codex_home, "thread_history"),
+        database(codex_home, "turn_metadata"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        tracked.insert(path.display().to_string(), stat_signature(&path));
+    }
+    let config_present = tracked
+        .get("config.toml")
+        .map(|s| s != "missing")
+        .unwrap_or(false);
     HistoryInspection {
         summary: HistorySummary {
             codex_home: codex_home.to_string_lossy().to_string(),
@@ -110,12 +145,15 @@ pub fn history_equals(before: &HistoryInspection, after: &HistoryInspection) -> 
     {
         return false;
     }
-    CODEX_TRACKED_FILES
-        .iter()
-        .all(|name| before.tracked.get(*name) == after.tracked.get(*name))
+    before.tracked == after.tracked
 }
 
-pub fn serialize_codex_auth(secret: &SecretPayload, fallback_account_id: Option<&str>, last_refresh: &str, base: Option<&Value>) -> String {
+pub fn serialize_codex_auth(
+    secret: &SecretPayload,
+    fallback_account_id: Option<&str>,
+    last_refresh: &str,
+    base: Option<&Value>,
+) -> String {
     let mut tokens: Map<String, Value> = Map::new();
     if let Some(id_token) = &secret.id_token {
         tokens.insert("id_token".into(), json!(id_token));
@@ -138,6 +176,7 @@ pub fn serialize_codex_auth(secret: &SecretPayload, fallback_account_id: Option<
             }
         }
     }
+    root.insert("auth_mode".into(), json!("chatgpt"));
     root.insert("OPENAI_API_KEY".into(), Value::Null);
     root.insert("tokens".into(), Value::Object(tokens));
     root.insert("last_refresh".into(), json!(last_refresh));
@@ -148,7 +187,10 @@ pub fn atomic_write_codex_file(file_path: &Path, content: &str) -> std::io::Resu
     if let Some(parent) = file_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let file_name = file_path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "file".into());
+    let file_name = file_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file".into());
     let tmp = file_path.with_file_name(format!(
         "{}.codexvault-{}-{}.tmp",
         file_name,
@@ -156,19 +198,12 @@ pub fn atomic_write_codex_file(file_path: &Path, content: &str) -> std::io::Resu
         crate::util::now_ms()
     ));
     fs::write(&tmp, content.as_bytes())?;
-    match fs::rename(&tmp, file_path) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            let _ = fs::remove_file(file_path);
-            match fs::rename(&tmp, file_path) {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let _ = fs::remove_file(&tmp);
-                    Err(e)
-                }
-            }
-        }
-    }
+    // On Windows rename replaces the destination atomically. Never unlink
+    // the existing login if replacement fails (for example a sharing violation).
+    fs::rename(&tmp, file_path).map_err(|err| {
+        let _ = fs::remove_file(&tmp);
+        err
+    })
 }
 
 fn normalize_codex_cwd(value: Option<&str>) -> Option<String> {
@@ -191,12 +226,13 @@ fn text_of(v: Option<&Value>) -> Option<String> {
 }
 
 fn read_from_sqlite(codex_home: &Path) -> Option<TaskCheckpoint> {
-    let db_path = codex_home.join("state_5.sqlite");
+    let db_path = database(codex_home, "state")?;
     let meta = fs::metadata(&db_path).ok()?;
     if !meta.is_file() || meta.len() < 100 {
         return None;
     }
-    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let flags =
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
     let conn = rusqlite::Connection::open_with_flags(&db_path, flags).ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(400));
     let extended_sql = "SELECT id, title, cwd, updated_at, rollout_path, name, preview, updated_at_ms, recency_at_ms FROM threads WHERE archived = 0 ORDER BY COALESCE(recency_at_ms, updated_at_ms, updated_at * 1000) DESC LIMIT 3";
@@ -263,12 +299,24 @@ fn try_query(conn: &rusqlite::Connection, sql: &str, extended: bool) -> Option<T
     let rollout_path = j.get(4).and_then(|v| v.as_str()).map(|s| s.to_string());
 
     let (name, preview, updated_val) = if extended {
-        (text_of(j.get(5)), text_of(j.get(6)), j.get(8).filter(|v| !v.is_null()).or_else(|| j.get(7)).cloned())
+        (
+            text_of(j.get(5)),
+            text_of(j.get(6)),
+            j.get(8)
+                .filter(|v| !v.is_null())
+                .or_else(|| j.get(7))
+                .cloned(),
+        )
     } else {
         (None, None, Some(updated_raw.clone()))
     };
-    let preview_line = preview.and_then(|p| p.lines().next().map(|l| l.trim().to_string())).filter(|s| !s.is_empty());
-    let title = name.or(title_raw).or(preview_line).unwrap_or_else(|| "未命名任务".into());
+    let preview_line = preview
+        .and_then(|p| p.lines().next().map(|l| l.trim().to_string()))
+        .filter(|s| !s.is_empty());
+    let title = name
+        .or(title_raw)
+        .or(preview_line)
+        .unwrap_or_else(|| "未命名任务".into());
     let updated_at = parse_time_to_iso(updated_val.as_ref()).or_else(|| {
         if updated_raw.is_string() {
             updated_raw.as_str().map(|s| s.to_string())
@@ -334,8 +382,13 @@ fn latest_session_file(sessions_dir: &Path) -> Option<TaskCheckpoint> {
     })
 }
 
-pub fn read_task_checkpoint(codex_home: &Path, session_files: u32, archived_files: u32) -> TaskCheckpoint {
-    let found = read_from_sqlite(codex_home).or_else(|| latest_session_file(&codex_home.join("sessions")));
+pub fn read_task_checkpoint(
+    codex_home: &Path,
+    session_files: u32,
+    archived_files: u32,
+) -> TaskCheckpoint {
+    let found =
+        read_from_sqlite(codex_home).or_else(|| latest_session_file(&codex_home.join("sessions")));
     match found {
         Some(mut task) => {
             task.session_files = session_files;
@@ -356,13 +409,20 @@ pub fn read_task_checkpoint(codex_home: &Path, session_files: u32, archived_file
     }
 }
 
-pub fn build_resume_prompt(title: &str, cwd: Option<&str>, from_name: Option<&str>, to_name: &str) -> String {
+pub fn build_resume_prompt(
+    title: &str,
+    cwd: Option<&str>,
+    from_name: Option<&str>,
+    to_name: &str,
+) -> String {
     let mut lines = vec![
         format!("继续上一个任务「{}」。", title),
         format!(
             "Codex 账户已切换为 {}{}。",
             to_name,
-            from_name.map(|f| format!("（原账户：{}）", f)).unwrap_or_default()
+            from_name
+                .map(|f| format!("（原账户：{}）", f))
+                .unwrap_or_default()
         ),
         "请先读取当前项目状态，确认上次进度，然后从中断处接着完成，不要重复已经完成的工作。".into(),
     ];
@@ -379,6 +439,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn newest_numeric_database_is_tracked() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&root).unwrap();
+        for file in ["state_9.sqlite", "state_11.sqlite-wal", "state_tmp.sqlite"] {
+            fs::write(root.join(file), "old").unwrap();
+        }
+        let before = inspect_history(&root);
+        fs::write(root.join("state_10.sqlite"), "new").unwrap();
+        assert_eq!(database(&root, "state"), Some(root.join("state_10.sqlite")));
+        assert!(!history_equals(&before, &inspect_history(&root)));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn serializes_auth_preserving_base() {
         let secret = SecretPayload {
             access_token: Some("at".into()),
@@ -387,8 +461,13 @@ mod tests {
             account_id: Some("acc".into()),
             ..Default::default()
         };
-        let base = json!({"auth_mode": "chatgpt", "tokens": {"old": 1}, "extra": true});
-        let out = serialize_codex_auth(&secret, Some("fallback"), "2026-01-01T00:00:00.000Z", Some(&base));
+        let base = json!({"auth_mode": "apikey", "tokens": {"old": 1}, "extra": true});
+        let out = serialize_codex_auth(
+            &secret,
+            Some("fallback"),
+            "2026-01-01T00:00:00.000Z",
+            Some(&base),
+        );
         let v: Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["auth_mode"], "chatgpt");
         assert_eq!(v["extra"], true);

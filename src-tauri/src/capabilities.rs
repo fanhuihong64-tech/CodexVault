@@ -6,7 +6,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const CORE_MARKERS: [&str; 4] = [
+const CORE_MARKERS: [&str; 6] = [
+    "thread/realtime",
+    "auth_mode",
     "WinHttpGetIEProxyConfigForCurrentUser",
     "network.proxy_url",
     "Internet Settings",
@@ -85,6 +87,15 @@ fn find_store_package() -> Option<(Option<String>, PathBuf)> {
     })
 }
 
+pub fn installed_core() -> Option<PathBuf> {
+    let path = find_store_package()?
+        .1
+        .join("app")
+        .join("resources")
+        .join("codex.exe");
+    path.is_file().then_some(path)
+}
+
 /// Streams a binary once and reports which ASCII capability markers it contains.
 pub fn scan_markers(path: &Path, markers: &[&str]) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
@@ -106,7 +117,9 @@ pub fn scan_markers(path: &Path, markers: &[&str]) -> Vec<String> {
         window.extend_from_slice(&tail);
         window.extend_from_slice(&buffer[..read]);
         for marker in markers {
-            if !found.iter().any(|m| m == marker) && window.windows(marker.len()).any(|part| part == marker.as_bytes()) {
+            if !found.iter().any(|m| m == marker)
+                && memchr::memmem::find(&window, marker.as_bytes()).is_some()
+            {
                 found.push((*marker).to_string());
             }
         }
@@ -135,7 +148,9 @@ pub fn detect_codex_capabilities() -> CodexCapabilities {
                 env_proxy_required: true,
                 source: "unknown".into(),
                 checked_at,
-                detail: Some("未找到 Store 版 Codex 安装目录，按安全默认值继续注入代理环境变量。".into()),
+                detail: Some(
+                    "未找到 Store 版 Codex 安装目录，按安全默认值继续注入代理环境变量。".into(),
+                ),
                 ..Default::default()
             };
         }
@@ -145,7 +160,11 @@ pub fn detect_codex_capabilities() -> CodexCapabilities {
     let asar_path = resources.join("app.asar");
     let core_exists = core_path.is_file();
     let asar_exists = asar_path.is_file();
-    let core_markers = if core_exists { scan_markers(&core_path, &CORE_MARKERS) } else { Vec::new() };
+    let core_markers = if core_exists {
+        scan_markers(&core_path, &CORE_MARKERS)
+    } else {
+        Vec::new()
+    };
     let native = core_markers.iter().any(|m| {
         matches!(
             m.as_str(),
@@ -167,16 +186,24 @@ pub fn detect_codex_capabilities() -> CodexCapabilities {
     CodexCapabilities {
         detected: core_exists || asar_exists,
         version,
-        core_path: if core_exists { Some(joined(&core_path)) } else { None },
+        core_path: if core_exists {
+            Some(joined(&core_path))
+        } else {
+            None
+        },
         native_system_proxy: native,
         env_proxy_required,
         websocket_transport: websocket || asar_markers.iter().any(|m| m == "responses_websocket"),
-        realtime_voice: true,
-        auth_mode_field: true,
-        source: if core_exists || asar_exists { "binary".into() } else { "package".into() },
+        realtime_voice: core_markers.iter().any(|m| m == "thread/realtime"),
+        auth_mode_field: core_markers.iter().any(|m| m == "auth_mode"),
+        source: if core_exists || asar_exists {
+            "binary".into()
+        } else {
+            "package".into()
+        },
         checked_at,
         detail: Some(if env_proxy_required {
-            "核心 HTTP 可原生读取系统代理；Electron durable WebSocket 仍需注入 HTTPS_PROXY / HTTP_PROXY / NODE_USE_ENV_PROXY。".into()
+            "启动时同步代理环境变量以支持桌面长连接。".into()
         } else {
             "未检测到 durable WebSocket 环境代理门控标记。".into()
         }),
@@ -184,7 +211,14 @@ pub fn detect_codex_capabilities() -> CodexCapabilities {
 }
 
 /// Builds the environment map for a Codex child process with the system proxy applied.
-pub fn codex_child_env(proxy_url: Option<&str>, bypass: &[String]) -> (std::collections::BTreeMap<String, String>, bool, Option<String>) {
+pub fn codex_child_env(
+    proxy_url: Option<&str>,
+    bypass: &[String],
+) -> (
+    std::collections::BTreeMap<String, String>,
+    bool,
+    Option<String>,
+) {
     let base: std::collections::BTreeMap<String, String> = std::env::vars().collect();
     crate::netutil::build_codex_launch_env(&base, proxy_url, bypass)
 }
@@ -200,4 +234,3 @@ pub fn fingerprint(path: &Path) -> Option<(u64, u128)> {
         .as_millis();
     Some((meta.len(), mtime))
 }
-

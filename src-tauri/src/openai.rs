@@ -74,7 +74,7 @@ fn env_or(key: &str, default: &str) -> String {
 fn user_agent() -> String {
     let os = if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" };
     let arch = if cfg!(target_arch = "x86_64") { "x64" } else if cfg!(target_arch = "aarch64") { "arm64" } else { "ia32" };
-    format!("codex_cli_rs/0.110.0 (CodexVault/2.1.0; {}; {})", os, arch)
+    format!("CodexVault/{} ({}; {})", env!("CARGO_PKG_VERSION"), os, arch)
 }
 
 fn build_client() -> Result<reqwest::Client, OpenAiError> {

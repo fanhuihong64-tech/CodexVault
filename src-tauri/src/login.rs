@@ -65,7 +65,6 @@ fn update_matching_login(path: &Path, previous: &SecretPayload, renewed: &Secret
 #[tauri::command]
 pub async fn sync_login(state: tauri::State<'_, AppState>, account_id: String) -> Result<Option<AddResult>, String> {
     let _operation = state.maintenance.operation()?;
-    state.maintenance.try_account(&account_id)?;
     let mut store = state.store.lock().unwrap();
     let account = store.get_account(&account_id).ok_or("账户已被移除。")?;
     let path = codex_home::resolve_shared_auth_path();

@@ -1,3 +1,4 @@
+mod app_server;
 pub mod autostart;
 pub mod backup;
 pub mod capabilities;
@@ -7,6 +8,7 @@ pub mod diagnostics;
 pub mod dpapi;
 pub mod fusion;
 pub mod instance;
+mod integration;
 pub mod jwt;
 mod login;
 mod maintenance;
@@ -128,6 +130,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             service::get_snapshot,
+            integration::codex_inventory,
+            app_server::codex_live,
             maintenance::monitor_status,
             maintenance::quota_history,
             fusion::fusion_overview,

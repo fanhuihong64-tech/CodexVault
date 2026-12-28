@@ -1,9 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Check, ClipboardPaste, FileJson, KeyRound, Laptop, RefreshCw, ScanSearch, Sparkles, Upload } from 'lucide-react';
+import {
+  ClipboardPaste,
+  FileJson,
+  KeyRound,
+  Laptop,
+  RefreshCw,
+  ScanSearch,
+  Sparkles,
+  Upload,
+} from 'lucide-react';
 import { tauri } from '../api';
 import type { AddResult, LocalCandidate, ScanResult } from '../types';
 import { cn, errorMessage, formatDateTime, relativeTime } from '../lib';
-import { GlowCard, Modal, Pill } from './Glass';
+import { Card, Modal, Pill } from './UI';
 
 interface Props {
   open: boolean;
@@ -109,29 +118,51 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
   return (
     <Modal
       open={open}
+      busy={!!importingId || submitting}
       onClose={onClose}
       title="添加 Codex 账户"
-      subtitle="凭据只加密保存在本机隔离空间；支持本机扫描、auth.json 粘贴与手动令牌。"
+      subtitle="凭证加密保存在本机"
       size="lg"
       footer={
         tab === 'json' ? (
           <>
-            <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
-            <button type="button" className="btn btn--primary" onClick={() => void submitJson()} disabled={submitting}>
+            <button type="button" className="btn btn--ghost" disabled={submitting} onClick={onClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => void submitJson()}
+              disabled={submitting}
+            >
               {submitting ? '保存中…' : '解析并添加'}
             </button>
           </>
         ) : tab === 'manual' ? (
           <>
-            <button type="button" className="btn btn--ghost" onClick={onClose}>取消</button>
-            <button type="button" className="btn btn--primary" onClick={() => void submitManual()} disabled={submitting}>
+            <button type="button" className="btn btn--ghost" disabled={submitting} onClick={onClose}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={() => void submitManual()}
+              disabled={submitting}
+            >
               {submitting ? '保存中…' : '保存凭证'}
             </button>
           </>
         ) : (
           <>
-            <button type="button" className="btn btn--ghost" onClick={onClose}>关闭</button>
-            <button type="button" className="btn btn--ghost" onClick={() => void runScan()} disabled={scanning}>
+            <button type="button" className="btn btn--ghost" disabled={!!importingId} onClick={onClose}>
+              关闭
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => void runScan()}
+              disabled={scanning || !!importingId}
+            >
               <RefreshCw size={14} className={cn(scanning && 'spin')} /> 重新扫描
             </button>
           </>
@@ -139,67 +170,141 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
       }
     >
       <div className="add-tabs" role="tablist">
-        <button type="button" className={cn('add-tab', tab === 'scan' && 'is-active')} onClick={() => { setTab('scan'); setError(null); }}>
+        <button
+          type="button"
+          disabled={submitting || !!importingId}
+          className={cn('add-tab', tab === 'scan' && 'is-active')}
+          onClick={() => {
+            setTab('scan');
+            setError(null);
+          }}
+        >
           <Laptop size={15} />
-          <span><strong>本机扫描</strong><small>读取现有 Codex auth.json</small></span>
+          <span>
+            <strong>本机扫描</strong>
+          </span>
         </button>
-        <button type="button" className={cn('add-tab', tab === 'json' && 'is-active')} onClick={() => { setTab('json'); setError(null); }}>
+        <button
+          type="button"
+          disabled={submitting || !!importingId}
+          className={cn('add-tab', tab === 'json' && 'is-active')}
+          onClick={() => {
+            setTab('json');
+            setError(null);
+          }}
+        >
           <FileJson size={15} />
-          <span><strong>粘贴 auth.json</strong><small>直接导入完整 JSON</small></span>
+          <span>
+            <strong>粘贴 auth.json</strong>
+          </span>
         </button>
-        <button type="button" className={cn('add-tab', tab === 'manual' && 'is-active')} onClick={() => { setTab('manual'); setError(null); }}>
+        <button
+          type="button"
+          disabled={submitting || !!importingId}
+          className={cn('add-tab', tab === 'manual' && 'is-active')}
+          onClick={() => {
+            setTab('manual');
+            setError(null);
+          }}
+        >
           <KeyRound size={15} />
-          <span><strong>手动令牌</strong><small>Access / Refresh Token</small></span>
+          <span>
+            <strong>手动令牌</strong>
+          </span>
         </button>
       </div>
 
-      {error ? <div className="form-error"><Sparkles size={14} /> {error}</div> : null}
+      {error ? (
+        <div className="form-error">
+          <Sparkles size={14} /> {error}
+        </div>
+      ) : null}
 
       {tab === 'scan' && (
         <div className="scan-tab">
-          <div className="scan-paths">
-            {(scan?.paths || []).map((path) => (
-              <div key={path.path} className={cn('scan-path', path.exists && path.readable && 'is-found')}>
-                <span className="scan-path__dot" />
-                <div>
-                  <strong>{path.origin}</strong>
-                  <span className="mono ellipsis">{path.path}</span>
+          <details>
+            <summary>扫描位置</summary>
+            <div className="scan-paths">
+              {(scan?.paths || []).map((path) => (
+                <div
+                  key={path.path}
+                  className={cn('scan-path', path.exists && path.readable && 'is-found')}
+                >
+                  <span className="scan-path__dot" />
+                  <div>
+                    <strong>{path.origin}</strong>
+                    <span className="mono ellipsis">{path.path}</span>
+                  </div>
+                  <Pill tone={path.exists && path.readable ? 'ok' : 'neutral'}>
+                    {path.exists ? (path.readable ? '可读' : '不可读') : '未找到'}
+                  </Pill>
                 </div>
-                <Pill tone={path.exists && path.readable ? 'ok' : 'neutral'}>
-                  {path.exists ? (path.readable ? '可读' : '不可读') : '未找到'}
-                </Pill>
-              </div>
-            ))}
-          </div>
-
+              ))}
+            </div>
+          </details>
           {scanning ? (
-            <div className="scan-loading"><ScanSearch size={18} className="spin" /> 正在扫描本机 Codex 登录位置…</div>
+            <div className="scan-loading">
+              <ScanSearch size={18} className="spin" /> 正在扫描本机 Codex 登录位置…
+            </div>
           ) : scan?.candidates?.length ? (
             <div className="candidate-list">
               {scan.candidates.map((candidate) => (
-                <GlowCard key={candidate.id} className="candidate-card" tone={candidate.status === 'new' ? 'accent' : 'default'} interactive>
+                <Card
+                  key={candidate.id}
+                  className="candidate-card"
+                  tone={candidate.status === 'new' ? 'accent' : 'default'}
+                >
                   <div className="candidate-card__icon">
                     {candidate.authMode === 'api_key' ? <KeyRound size={19} /> : <Sparkles size={19} />}
                   </div>
                   <div className="candidate-card__text">
                     <div className="candidate-card__title">
                       <strong>{candidate.name || candidate.email || '未命名凭证'}</strong>
-                      <Pill tone={candidate.status === 'new' ? 'info' : candidate.status === 'update' ? 'ok' : 'danger'}>
-                        {candidate.status === 'new' ? '新发现' : candidate.status === 'update' ? '可更新' : '无效'}
+                      <Pill
+                        tone={
+                          candidate.status === 'new'
+                            ? 'info'
+                            : candidate.status === 'update'
+                              ? 'ok'
+                              : 'danger'
+                        }
+                      >
+                        {candidate.status === 'new'
+                          ? '新发现'
+                          : candidate.status === 'update'
+                            ? '可更新'
+                            : '无效'}
                       </Pill>
-                      {candidate.planType ? <Pill tone="violet">{candidate.planType.toUpperCase()}</Pill> : null}
+                      {candidate.planType ? (
+                        <Pill tone="violet">{candidate.planType.toUpperCase()}</Pill>
+                      ) : null}
                     </div>
                     <span>{candidate.email || candidate.accountId || candidate.origin}</span>
                     <small className="mono ellipsis">{candidate.path}</small>
                     {candidate.error ? <small className="is-danger">{candidate.error}</small> : null}
                   </div>
                   <div className="candidate-card__side">
-                    <small>{candidate.modifiedAt ? relativeTime(candidate.modifiedAt) : formatDateTime(scan.scannedAt)}</small>
-                    <button type="button" className="btn btn--primary btn--sm" onClick={() => void importCandidate(candidate)} disabled={!candidate.status || candidate.status === 'invalid' || importingId === candidate.id}>
-                      {importingId === candidate.id ? '导入中…' : <><Upload size={13} /> {candidate.status === 'update' ? '同步更新' : '导入'}</>}
+                    <small>
+                      {candidate.modifiedAt
+                        ? relativeTime(candidate.modifiedAt)
+                        : formatDateTime(scan.scannedAt)}
+                    </small>
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--sm"
+                      onClick={() => void importCandidate(candidate)}
+                      disabled={!candidate.status || candidate.status === 'invalid' || !!importingId}
+                    >
+                      {importingId === candidate.id ? (
+                        '导入中…'
+                      ) : (
+                        <>
+                          <Upload size={13} /> {candidate.status === 'update' ? '同步更新' : '导入'}
+                        </>
+                      )}
                     </button>
                   </div>
-                </GlowCard>
+                </Card>
               ))}
             </div>
           ) : (
@@ -221,20 +326,33 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
               rows={9}
               value={raw}
               onChange={(e) => setRaw(e.target.value)}
-              placeholder={'{\n  "OPENAI_API_KEY": null,\n  "tokens": { "access_token": "…", "refresh_token": "…", "id_token": "…" }\n}'}
+              placeholder={
+                '{\n  "OPENAI_API_KEY": null,\n  "tokens": { "access_token": "…", "refresh_token": "…", "id_token": "…" }\n}'
+              }
             />
           </label>
           <div className="form-grid">
             <label>
               <span>账户标签（可选）</span>
-              <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：主力账户" />
+              <input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="例如：主力账户"
+              />
             </label>
             <label>
               <span>备注（可选）</span>
-              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="团队 / 用途 / 计费信息" />
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="团队 / 用途 / 计费信息"
+              />
             </label>
           </div>
-          <div className="form-hint"><ClipboardPaste size={14} /> 支持完整 auth.json 或仅包含 tokens 的对象；未识别的字段会在切换账户时保留。</div>
+          <div className="form-hint">
+            <ClipboardPaste size={14} /> 支持完整 auth.json 或仅包含 tokens
+            的对象；未识别的字段会在切换账户时保留。
+          </div>
         </div>
       )}
 
@@ -243,30 +361,63 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
           <div className="form-grid">
             <label>
               <span>账户标签（可选）</span>
-              <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：Ops 备用" />
+              <input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="例如：Ops 备用"
+              />
             </label>
             <label>
               <span>备注（可选）</span>
-              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="团队共享 · 月度续费" />
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="团队共享 · 月度续费"
+              />
             </label>
           </div>
           <label>
-            <span>Access Token <em>*</em></span>
-            <textarea className="mono" rows={3} value={accessToken} onChange={(e) => setAccessToken(e.target.value)} placeholder="eyJhbGciOi…" />
+            <span>
+              Access Token <em>*</em>
+            </span>
+            <textarea
+              className="mono"
+              rows={3}
+              value={accessToken}
+              onChange={(e) => setAccessToken(e.target.value)}
+              placeholder="eyJhbGciOi…"
+            />
           </label>
           <div className="form-grid">
             <label>
               <span>Refresh Token</span>
-              <textarea className="mono" rows={2} value={refreshToken} onChange={(e) => setRefreshToken(e.target.value)} placeholder="可选，用于静默续期" />
+              <textarea
+                className="mono"
+                rows={2}
+                value={refreshToken}
+                onChange={(e) => setRefreshToken(e.target.value)}
+                placeholder="可选，用于静默续期"
+              />
             </label>
             <label>
               <span>ID Token</span>
-              <textarea className="mono" rows={2} value={idToken} onChange={(e) => setIdToken(e.target.value)} placeholder="可选，用于读取会员身份" />
+              <textarea
+                className="mono"
+                rows={2}
+                value={idToken}
+                onChange={(e) => setIdToken(e.target.value)}
+                placeholder="可选，用于读取会员身份"
+              />
             </label>
           </div>
           <label>
             <span>Account ID（可选）</span>
-            <input className="mono" value={accountId} onChange={(e) => setAccountId(e.target.value)} placeholder="ChatGPT Account ID" />
+            <input
+              className="mono"
+              value={accountId}
+              onChange={(e) => setAccountId(e.target.value)}
+              placeholder="ChatGPT Account ID"
+            />
           </label>
         </div>
       )}

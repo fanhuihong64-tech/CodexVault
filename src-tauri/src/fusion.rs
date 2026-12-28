@@ -12,10 +12,10 @@
 //! by account, model, project and time bucket for the analysis page.
 
 use crate::codex_home;
+use crate::model::StoredAccount;
 use crate::model::*;
 use crate::quota;
 use crate::service::{self, AppState};
-use crate::model::StoredAccount;
 use crate::store::{account_needs_relogin, AccountPatch, VaultStore};
 use crate::util;
 use rusqlite::types::Value as SqlValue;
@@ -48,7 +48,7 @@ impl FusionCache {
     /// Loads the persisted parse cache so a restart does not re-read every
     /// rollout file. Signatures are validated on the next scan.
     pub fn load(data_dir: &Path) -> Self {
-        let path = data_dir.join("logs").join("fusion-cache.json");
+        let path = data_dir.join("logs").join("fusion-cache-v2.json");
         let mut cache = Self::default();
         if let Ok(text) = fs::read_to_string(&path) {
             if let Ok(entries) = serde_json::from_str::<HashMap<String, CachedRollout>>(&text) {
@@ -83,7 +83,7 @@ impl FusionCache {
             })
             .collect();
         if let Ok(text) = serde_json::to_string(&trimmed) {
-            let _ = util::atomic_write(&dir.join("fusion-cache.json"), text.as_bytes());
+            let _ = util::atomic_write(&dir.join("fusion-cache-v2.json"), text.as_bytes());
         }
         self.dirty = false;
     }
@@ -168,17 +168,24 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
 fn newest_rollout_files(codex_home: &Path, limit: usize) -> Vec<(PathBuf, i64, u64)> {
     let mut files = Vec::new();
     let mut visited = 0usize;
-    for root in [codex_home.join("sessions"), codex_home.join("archived_sessions")] {
+    for root in [
+        codex_home.join("sessions"),
+        codex_home.join("archived_sessions"),
+    ] {
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else { continue };
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
             for entry in entries.flatten() {
                 visited += 1;
                 if visited > 20_000 {
                     break;
                 }
                 let path = entry.path();
-                let Ok(file_type) = entry.file_type() else { continue };
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
                 if file_type.is_dir() {
                     stack.push(path);
                 } else if file_type.is_file() {
@@ -208,7 +215,9 @@ pub fn rollout_signature(codex_home: &Path) -> u64 {
 }
 
 fn read_head(path: &Path, max_bytes: u64) -> String {
-    let Ok(file) = fs::File::open(path) else { return String::new() };
+    let Ok(file) = fs::File::open(path) else {
+        return String::new();
+    };
     let mut buf = Vec::new();
     let _ = file.take(max_bytes).read_to_end(&mut buf);
     String::from_utf8_lossy(&buf).to_string()
@@ -227,7 +236,13 @@ fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<(String, bool)> {
 
 fn apply_meta(summary: &mut RolloutSummary, value: &Value) {
     let payload = value.get("payload").unwrap_or(value);
-    let text = |key: &str| payload.get(key).and_then(Value::as_str).map(str::to_string).filter(|s| !s.trim().is_empty());
+    let text = |key: &str| {
+        payload
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty())
+    };
     if let Some(v) = text("session_id").or_else(|| text("id")) {
         summary.session_id = Some(v);
     }
@@ -264,10 +279,22 @@ fn num_i64(value: Option<&Value>, key: &str) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().map(|f| f as i64))
 }
 
-fn parse_usage(summary: &mut RolloutSummary, value: &Value, at_ms: i64, seen: &mut HashSet<String>) {
-    let Some(payload) = value.get("payload") else { return };
-    let response_id = payload.get("response_id").and_then(Value::as_str).unwrap_or("");
-    let Some(usage) = payload.get("usage") else { return };
+fn parse_usage(
+    summary: &mut RolloutSummary,
+    value: &Value,
+    at_ms: i64,
+    seen: &mut HashSet<String>,
+) {
+    let Some(payload) = value.get("payload") else {
+        return;
+    };
+    let response_id = payload
+        .get("response_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let Some(usage) = payload.get("usage") else {
+        return;
+    };
     let key = if response_id.is_empty() {
         format!("{at_ms}:{}", num_u64(usage, "total_tokens"))
     } else {
@@ -284,19 +311,38 @@ fn parse_usage(summary: &mut RolloutSummary, value: &Value, at_ms: i64, seen: &m
         .unwrap_or(input + output);
     summary.usage.push(UsageEvent {
         at_ms,
-        model: payload.get("model").and_then(Value::as_str).map(str::to_string),
+        model: payload
+            .get("model")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         input,
         cached: num_u64(usage, "cached_input_tokens"),
         output,
         reasoning: num_u64(usage, "reasoning_output_tokens"),
         total,
-        thread_id: payload.get("thread_id").and_then(Value::as_str).map(str::to_string),
+        thread_id: payload
+            .get("thread_id")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     });
 }
 
 fn parse_rate(summary: &mut RolloutSummary, value: &Value, at_ms: i64) {
-    let Some(rl) = value.pointer("/payload/rate_limits") else { return };
-    let plan_type = rl.get("plan_type").and_then(Value::as_str).map(str::to_string);
+    let Some(rl) = value.pointer("/payload/rate_limits") else {
+        return;
+    };
+    // A model-specific pool is not the account-wide Codex quota.
+    if rl
+        .get("limit_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty() && id != "codex")
+    {
+        return;
+    }
+    let plan_type = rl
+        .get("plan_type")
+        .and_then(Value::as_str)
+        .map(str::to_string);
     let primary = rl.get("primary").filter(|v| !v.is_null());
     let secondary = rl.get("secondary").filter(|v| !v.is_null());
     let primary_used = num_f64(primary, "used_percent");
@@ -307,14 +353,18 @@ fn parse_rate(summary: &mut RolloutSummary, value: &Value, at_ms: i64) {
         return;
     }
     let credits = rl.get("credits");
-    let balance = credits.and_then(|c| c.get("balance")).and_then(|b| match b {
-        Value::Number(n) => n.as_f64(),
-        Value::String(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    });
+    let balance = credits
+        .and_then(|c| c.get("balance"))
+        .and_then(|b| match b {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        });
     let limit_reached = primary_used.is_some_and(|v| v >= 100.0)
         || secondary_used.is_some_and(|v| v >= 100.0)
-        || rl.get("rate_limit_reached_type").is_some_and(|v| !v.is_null());
+        || rl
+            .get("rate_limit_reached_type")
+            .is_some_and(|v| !v.is_null());
     summary.rates.push(RateSample {
         at_ms,
         plan_type,
@@ -324,8 +374,14 @@ fn parse_rate(summary: &mut RolloutSummary, value: &Value, at_ms: i64) {
         secondary_used,
         secondary_window_minutes: num_f64(secondary, "window_minutes"),
         secondary_resets_at: num_i64(secondary, "resets_at"),
-        credits_has: credits.and_then(|c| c.get("has_credits")).and_then(Value::as_bool).unwrap_or(false),
-        credits_unlimited: credits.and_then(|c| c.get("unlimited")).and_then(Value::as_bool).unwrap_or(false),
+        credits_has: credits
+            .and_then(|c| c.get("has_credits"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        credits_unlimited: credits
+            .and_then(|c| c.get("unlimited"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         credits_balance: balance,
         limit_reached,
     });
@@ -366,7 +422,9 @@ fn parse_rollout(path: &Path, mtime: i64, size: u64) -> RolloutSummary {
         {
             continue;
         }
-        let Ok(value) = serde_json::from_str::<Value>(line) else { continue };
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
         let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
         let at_ms = util::parse_iso_ms(value.get("timestamp").and_then(Value::as_str)).unwrap_or(0);
         match kind {
@@ -380,7 +438,9 @@ fn parse_rollout(path: &Path, mtime: i64, size: u64) -> RolloutSummary {
                 if at_ms > 0 {
                     let before = summary.usage.len();
                     parse_usage(&mut summary, &value, at_ms, &mut seen_usage);
-                    if summary.usage.len() > before && summary.usage.last().is_some_and(|e| e.model.is_none()) {
+                    if summary.usage.len() > before
+                        && summary.usage.last().is_some_and(|e| e.model.is_none())
+                    {
                         if let Some(model) = &current_model {
                             if let Some(last) = summary.usage.last_mut() {
                                 last.model = Some(model.clone());
@@ -390,7 +450,9 @@ fn parse_rollout(path: &Path, mtime: i64, size: u64) -> RolloutSummary {
                 }
             }
             "event_msg" => {
-                if value.pointer("/payload/type").and_then(Value::as_str) == Some("token_count") && at_ms > 0 {
+                if value.pointer("/payload/type").and_then(Value::as_str) == Some("token_count")
+                    && at_ms > 0
+                {
                     parse_rate(&mut summary, &value, at_ms);
                 }
             }
@@ -413,7 +475,11 @@ fn parse_rollout(path: &Path, mtime: i64, size: u64) -> RolloutSummary {
     summary
 }
 
-fn scan_rollouts(codex_home: &Path, cache: &mut FusionCache, max_files: usize) -> Vec<RolloutSummary> {
+fn scan_rollouts(
+    codex_home: &Path,
+    cache: &mut FusionCache,
+    max_files: usize,
+) -> Vec<RolloutSummary> {
     let files = newest_rollout_files(codex_home, max_files);
     let mut out = Vec::new();
     for (path, mtime, size) in &files {
@@ -437,7 +503,11 @@ fn scan_rollouts(codex_home: &Path, cache: &mut FusionCache, max_files: usize) -
     }
     let keep: HashSet<&PathBuf> = files.iter().map(|(path, _, _)| path).collect();
     let before = cache.rollouts.len();
-    cache.rollouts.retain(|path, _| keep.contains(path));
+    // A fast quota pass only visits eight files; keep the wider analysis
+    // cache warm instead of evicting sixteen unchanged entries every tick.
+    if max_files >= MAX_ROLLOUT_FILES || before > MAX_ROLLOUT_FILES * 2 {
+        cache.rollouts.retain(|path, _| keep.contains(path));
+    }
     if cache.rollouts.len() != before {
         cache.dirty = true;
     }
@@ -462,24 +532,35 @@ fn window(kind: &str, used: f64, minutes: Option<f64>, resets_at: Option<i64>) -
 }
 
 fn rate_to_quota(sample: &RateSample, at_ms: i64) -> Option<QuotaSnapshot> {
-    let primary = sample
-        .primary_used
-        .map(|used| window("primary", used, sample.primary_window_minutes, sample.primary_resets_at));
-    let secondary = sample
-        .secondary_used
-        .map(|used| window("secondary", used, sample.secondary_window_minutes, sample.secondary_resets_at));
+    let primary = sample.primary_used.map(|used| {
+        window(
+            "primary",
+            used,
+            sample.primary_window_minutes,
+            sample.primary_resets_at,
+        )
+    });
+    let secondary = sample.secondary_used.map(|used| {
+        window(
+            "secondary",
+            used,
+            sample.secondary_window_minutes,
+            sample.secondary_resets_at,
+        )
+    });
     if primary.is_none() && secondary.is_none() {
         return None;
     }
-    let credits = if sample.credits_has || sample.credits_unlimited || sample.credits_balance.is_some() {
-        Some(CreditsInfo {
-            has_credits: sample.credits_has,
-            unlimited: sample.credits_unlimited,
-            balance: sample.credits_balance,
-        })
-    } else {
-        None
-    };
+    let credits =
+        if sample.credits_has || sample.credits_unlimited || sample.credits_balance.is_some() {
+            Some(CreditsInfo {
+                has_credits: sample.credits_has,
+                unlimited: sample.credits_unlimited,
+                balance: sample.credits_balance,
+            })
+        } else {
+            None
+        };
     Some(QuotaSnapshot {
         plan_type: sample.plan_type.clone(),
         primary,
@@ -491,28 +572,35 @@ fn rate_to_quota(sample: &RateSample, at_ms: i64) -> Option<QuotaSnapshot> {
     })
 }
 
-fn find_account(store: &VaultStore, account_id: Option<&str>, user_id: Option<&str>) -> Option<StoredAccount> {
+fn find_account(
+    store: &VaultStore,
+    account_id: Option<&str>,
+    user_id: Option<&str>,
+) -> Option<StoredAccount> {
     if let Some(id) = account_id {
-        if let Some(account) = store
-            .accounts
-            .iter()
-            .find(|a| a.account_id.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(id)))
-        {
+        if let Some(account) = store.accounts.iter().find(|a| {
+            a.account_id
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case(id))
+        }) {
             return Some(account.clone());
         }
     }
     if let Some(uid) = user_id {
-        if let Some(account) = store
-            .accounts
-            .iter()
-            .find(|a| a.user_id.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(uid)))
-        {
+        if let Some(account) = store.accounts.iter().find(|a| {
+            a.user_id
+                .as_deref()
+                .is_some_and(|v| v.eq_ignore_ascii_case(uid))
+        }) {
             return Some(account.clone());
         }
     }
     // Only fall back to the active account when the session carries no identity.
     if account_id.is_none() && user_id.is_none() {
-        return store.active_account_id.as_ref().and_then(|id| store.get_account(id));
+        return store
+            .active_account_id
+            .as_ref()
+            .and_then(|id| store.get_account(id));
     }
     None
 }
@@ -544,11 +632,18 @@ fn sync_quota_at(state: &AppState, codex_home: &Path) -> FusionQuotaSync {
             .max_by_key(|r| r.at_ms);
         let Some(sample) = sample else { continue };
         snapshots += 1;
-        last_sample_at = Some(last_sample_at.map_or(sample.at_ms, |current| current.max(sample.at_ms)));
-        let Some(account) = find_account(&store, summary.account_id.as_deref(), summary.user_id.as_deref()) else {
+        last_sample_at =
+            Some(last_sample_at.map_or(sample.at_ms, |current| current.max(sample.at_ms)));
+        let Some(account) = find_account(
+            &store,
+            summary.account_id.as_deref(),
+            summary.user_id.as_deref(),
+        ) else {
             continue;
         };
-        let entry = latest.entry(account.id.clone()).or_insert((summary, sample));
+        let entry = latest
+            .entry(account.id.clone())
+            .or_insert((summary, sample));
         if sample.at_ms > entry.1.at_ms {
             *entry = (summary, sample);
         }
@@ -556,7 +651,9 @@ fn sync_quota_at(state: &AppState, codex_home: &Path) -> FusionQuotaSync {
 
     let mut updated = Vec::new();
     for (id, (_summary, sample)) in latest {
-        let Some(account) = store.get_account(&id) else { continue };
+        let Some(account) = store.get_account(&id) else {
+            continue;
+        };
         let existing_ms = account
             .quota
             .as_ref()
@@ -565,7 +662,13 @@ fn sync_quota_at(state: &AppState, codex_home: &Path) -> FusionQuotaSync {
         if sample.at_ms <= existing_ms {
             continue;
         }
-        let Some(snapshot) = rate_to_quota(sample, sample.at_ms) else { continue };
+        let Some(mut snapshot) = rate_to_quota(sample, sample.at_ms) else {
+            continue;
+        };
+        if let Some(prior) = &account.quota {
+            snapshot.additional = prior.additional.clone();
+            snapshot.code_review = prior.code_review.clone();
+        }
         let at = snapshot.fetched_at.clone();
         let patch = AccountPatch {
             quota: Some(Some(snapshot.clone())),
@@ -606,13 +709,22 @@ fn sync_quota_at(state: &AppState, codex_home: &Path) -> FusionQuotaSync {
 }
 
 #[tauri::command]
-pub async fn fusion_sync_quota(app: tauri::AppHandle) -> FusionQuotaSync {
+pub async fn fusion_sync_quota(app: tauri::AppHandle) -> Result<FusionQuotaSync, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        sync_quota(&state)
+        let _operation = state.maintenance.operation()?;
+        let result = sync_quota(&state);
+        if !result.updated.is_empty() {
+            let _ = tauri::Emitter::emit(
+                &app,
+                crate::maintenance::EVENT_SNAPSHOT,
+                &service::get_snapshot_inner(&state),
+            );
+        }
+        Ok(result)
     })
     .await
-    .unwrap_or_default()
+    .map_err(|e| e.to_string())?
 }
 
 // ---------------------------------------------------------------------------
@@ -621,8 +733,12 @@ pub async fn fusion_sync_quota(app: tauri::AppHandle) -> FusionQuotaSync {
 
 fn table_columns(conn: &Connection, table: &str) -> Vec<String> {
     let mut out = Vec::new();
-    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else { return out };
-    let Ok(mut rows) = stmt.query([]) else { return out };
+    let Ok(mut stmt) = conn.prepare(&format!("PRAGMA table_info({table})")) else {
+        return out;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return out;
+    };
     while let Ok(Some(row)) = rows.next() {
         if let Ok(name) = row.get::<_, String>(1) {
             out.push(name.to_lowercase());
@@ -652,19 +768,31 @@ fn open_db(path: &Path) -> Option<Connection> {
     if !meta.is_file() || meta.len() < 100 {
         return None;
     }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
     let _ = conn.busy_timeout(std::time::Duration::from_millis(400));
     Some(conn)
 }
 
 fn read_threads(codex_home: &Path, limit: u32) -> (bool, Vec<ThreadRow>) {
-    let Some(conn) = open_db(&codex_home.join("state_5.sqlite")) else { return (false, Vec::new()) };
+    let Some(conn) = codex_home::database(codex_home, "state").and_then(|db| open_db(&db)) else {
+        return (false, Vec::new());
+    };
     let cols = table_columns(&conn, "threads");
     if cols.is_empty() {
         return (false, Vec::new());
     }
     let has = |name: &str| cols.iter().any(|c| c == name);
-    let pick = |name: &str| if has(name) { name.to_string() } else { "NULL".to_string() };
+    let pick = |name: &str| {
+        if has(name) {
+            name.to_string()
+        } else {
+            "NULL".to_string()
+        }
+    };
     let updated = if has("updated_at_ms") && has("updated_at") {
         "COALESCE(updated_at_ms, updated_at * 1000, 0)"
     } else if has("updated_at_ms") {
@@ -690,8 +818,12 @@ fn read_threads(codex_home: &Path, limit: u32) -> (bool, Vec<ThreadRow>) {
         pick("source"),
         pick("cli_version"),
     );
-    let Ok(mut stmt) = conn.prepare(&sql) else { return (true, Vec::new()) };
-    let Ok(mut rows) = stmt.query([limit as i64]) else { return (true, Vec::new()) };
+    let Ok(mut stmt) = conn.prepare(&sql) else {
+        return (true, Vec::new());
+    };
+    let Ok(mut rows) = stmt.query([limit as i64]) else {
+        return (true, Vec::new());
+    };
     let mut out = Vec::new();
     while let Ok(Some(row)) = rows.next() {
         let cell = |index: usize| row.get::<usize, SqlValue>(index).unwrap_or(SqlValue::Null);
@@ -701,8 +833,13 @@ fn read_threads(codex_home: &Path, limit: u32) -> (bool, Vec<ThreadRow>) {
         }
         let title_raw = sql_text(cell(1));
         let name = sql_text(cell(2));
-        let preview = sql_text(cell(3)).and_then(|p| p.lines().next().map(|line| line.trim().to_string())).filter(|s| !s.is_empty());
-        let title = name.or(title_raw).or(preview).unwrap_or_else(|| "未命名任务".into());
+        let preview = sql_text(cell(3))
+            .and_then(|p| p.lines().next().map(|line| line.trim().to_string()))
+            .filter(|s| !s.is_empty());
+        let title = name
+            .or(title_raw)
+            .or(preview)
+            .unwrap_or_else(|| "未命名任务".into());
         out.push(ThreadRow {
             id,
             title,
@@ -721,12 +858,17 @@ fn read_threads(codex_home: &Path, limit: u32) -> (bool, Vec<ThreadRow>) {
 
 fn normalize_path(raw: &str) -> String {
     let stripped = raw.strip_prefix(r"\\?\").unwrap_or(raw).trim();
-    stripped.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_lowercase()
 }
 
 fn read_projects(codex_home: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    let Some(conn) = open_db(&codex_home.join("state_5.sqlite")) else { return map };
+    let Some(conn) = codex_home::database(codex_home, "state").and_then(|db| open_db(&db)) else {
+        return map;
+    };
     let projects = table_columns(&conn, "projects");
     let roots = table_columns(&conn, "project_roots");
     if !projects.contains(&"id".to_string())
@@ -736,10 +878,14 @@ fn read_projects(codex_home: &Path) -> HashMap<String, String> {
     {
         return map;
     }
-    let Ok(mut stmt) = conn.prepare("SELECT p.name, r.path FROM projects p JOIN project_roots r ON r.project_id = p.id") else {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT p.name, r.path FROM projects p JOIN project_roots r ON r.project_id = p.id",
+    ) else {
         return map;
     };
-    let Ok(mut rows) = stmt.query([]) else { return map };
+    let Ok(mut rows) = stmt.query([]) else {
+        return map;
+    };
     while let Ok(Some(row)) = rows.next() {
         let name: Option<String> = row.get(0).ok();
         let path: Option<String> = row.get(1).ok();
@@ -771,99 +917,10 @@ fn project_for(cwd: Option<&str>, projects: &HashMap<String, String>) -> Option<
         })
 }
 
-fn toml_scalar(raw: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut quote: Option<char> = None;
-    for ch in raw.chars() {
-        match (quote, ch) {
-            (None, '"') | (None, '\'') => quote = Some(ch),
-            (Some(q), c) if c == q => quote = None,
-            (None, '#') => break,
-            _ => out.push(ch),
-        }
-    }
-    let value = out.trim().trim_matches('"').trim_matches('\'').trim();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
-}
-
 fn parse_config(codex_home: &Path, newest: Option<&RolloutSummary>) -> CodexConfigProfile {
-    let path = codex_home.join("config.toml");
-    let mut profile = CodexConfigProfile {
-        path: path.to_string_lossy().to_string(),
-        cli_version: newest.and_then(|s| s.cli_version.clone()),
-        originator: newest.and_then(|s| s.originator.clone()),
-        ..Default::default()
-    };
-    let Ok(text) = fs::read_to_string(&path) else {
-        profile.warnings.push("未找到 Codex config.toml，无法读取模型与安全策略。".into());
-        return profile;
-    };
-    profile.present = true;
-    let mut section = String::new();
-    let mut mcp: HashSet<String> = HashSet::new();
-    let mut plugins = 0u32;
-    let mut marketplaces = 0u32;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') && line.ends_with(']') {
-            let name = line.trim_matches(&['[', ']'][..]).trim().to_string();
-            if let Some(rest) = name.strip_prefix("mcp_servers.") {
-                let server = rest.split('.').next().unwrap_or("").trim_matches('"');
-                if !server.is_empty() {
-                    mcp.insert(server.to_string());
-                }
-            }
-            if name.starts_with("marketplaces.") {
-                marketplaces += 1;
-            }
-            section = name;
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else { continue };
-        let key = key.trim();
-        let value = value.trim();
-        if section.starts_with("plugins.") && key == "enabled" && value == "true" {
-            plugins += 1;
-            continue;
-        }
-        if !section.is_empty() {
-            continue;
-        }
-        match key {
-            "model" => profile.model = toml_scalar(value),
-            "model_reasoning_effort" => profile.reasoning_effort = toml_scalar(value),
-            "sandbox_mode" => profile.sandbox_mode = toml_scalar(value),
-            "approval_policy" => profile.approval_policy = toml_scalar(value),
-            "model_provider" => profile.model_provider = toml_scalar(value),
-            "service_tier" => profile.service_tier = toml_scalar(value),
-            "model_verbosity" => profile.model_verbosity = toml_scalar(value),
-            _ => {}
-        }
-    }
-    profile.mcp_servers = {
-        let mut names: Vec<String> = mcp.into_iter().collect();
-        names.sort();
-        names
-    };
-    profile.plugin_count = plugins;
-    profile.marketplace_count = marketplaces;
-    if profile.approval_policy.as_deref() == Some("never") && profile.sandbox_mode.as_deref() == Some("danger-full-access") {
-        profile
-            .warnings
-            .push("Codex 当前为「完全访问 + 免审批」：可无确认执行任意命令，切换账户前请确认工作目录可信。".into());
-    }
-    if profile.model_provider.as_deref().is_some_and(|p| !p.eq_ignore_ascii_case("openai")) {
-        profile
-            .warnings
-            .push(format!("当前使用自定义模型提供方「{}」，额度与订阅数据可能不适用于该提供方。", profile.model_provider.clone().unwrap_or_default()));
-    }
+    let mut profile = crate::integration::config(codex_home);
+    profile.cli_version = newest.and_then(|s| s.cli_version.clone());
+    profile.originator = newest.and_then(|s| s.originator.clone());
     profile
 }
 
@@ -879,14 +936,22 @@ fn bucket_plan(range_hours: u32) -> (i64, usize) {
     }
 }
 
-fn share_list(map: BTreeMap<String, (u64, Option<String>)>, total: u64, limit: usize) -> Vec<FusionShare> {
+fn share_list(
+    map: BTreeMap<String, (u64, Option<String>)>,
+    total: u64,
+    limit: usize,
+) -> Vec<FusionShare> {
     let mut list: Vec<FusionShare> = map
         .into_iter()
         .map(|(key, (tokens, detail))| FusionShare {
             label: key.clone(),
             key,
             tokens,
-            share: if total > 0 { tokens as f64 / total as f64 } else { 0.0 },
+            share: if total > 0 {
+                tokens as f64 / total as f64
+            } else {
+                0.0
+            },
             detail,
         })
         .collect();
@@ -930,12 +995,14 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
         .iter()
         .filter_map(|a| a.user_id.as_ref().map(|id| (id.to_lowercase(), a)))
         .collect();
-    let resolve_account = |account_id: Option<&str>, user_id: Option<&str>| -> Option<&StoredAccount> {
-        account_id
-            .and_then(|id| account_by_codex.get(&id.to_lowercase()).copied())
-            .or_else(|| user_id.and_then(|id| account_by_user.get(&id.to_lowercase()).copied()))
-    };
-    let thread_by_id: HashMap<&str, &ThreadRow> = threads.iter().map(|t| (t.id.as_str(), t)).collect();
+    let resolve_account =
+        |account_id: Option<&str>, user_id: Option<&str>| -> Option<&StoredAccount> {
+            account_id
+                .and_then(|id| account_by_codex.get(&id.to_lowercase()).copied())
+                .or_else(|| user_id.and_then(|id| account_by_user.get(&id.to_lowercase()).copied()))
+        };
+    let thread_by_id: HashMap<&str, &ThreadRow> =
+        threads.iter().map(|t| (t.id.as_str(), t)).collect();
 
     // ---- usage events + timeline ----
     let mut buckets: Vec<FusionBucket> = (0..bucket_count)
@@ -961,7 +1028,12 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
         let owner = resolve_account(summary.account_id.as_deref(), summary.user_id.as_deref());
         let owner_key = owner
             .map(|a| a.id.clone())
-            .or_else(|| summary.account_id.as_ref().map(|id| format!("unknown:{id}")))
+            .or_else(|| {
+                summary
+                    .account_id
+                    .as_ref()
+                    .map(|id| format!("unknown:{id}"))
+            })
             .unwrap_or_else(|| "unknown".into());
         for event in &summary.usage {
             if event.at_ms < start || event.at_ms > now + 60_000 {
@@ -987,9 +1059,16 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
             }
             let model = event.model.clone().unwrap_or_else(|| "未知模型".into());
             models.entry(model).or_insert((0, None)).0 += event.total;
-            let thread = event.thread_id.as_deref().and_then(|id| thread_by_id.get(id)).copied();
-            let cwd = thread.and_then(|t| t.cwd.clone()).or_else(|| summary.cwd.clone());
-            let project = project_for(cwd.as_deref(), &projects).unwrap_or_else(|| "未归属项目".into());
+            let thread = event
+                .thread_id
+                .as_deref()
+                .and_then(|id| thread_by_id.get(id))
+                .copied();
+            let cwd = thread
+                .and_then(|t| t.cwd.clone())
+                .or_else(|| summary.cwd.clone());
+            let project =
+                project_for(cwd.as_deref(), &projects).unwrap_or_else(|| "未归属项目".into());
             let entry = project_tokens.entry(project).or_insert((0, None));
             entry.0 += event.total;
             if entry.1.is_none() {
@@ -1021,7 +1100,8 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
             *last = (*last).max(thread.updated_ms);
             let model = thread.model.clone().unwrap_or_else(|| "未知模型".into());
             models.entry(model).or_insert((0, None)).0 += thread.tokens_used;
-            let project = project_for(thread.cwd.as_deref(), &projects).unwrap_or_else(|| "未归属项目".into());
+            let project = project_for(thread.cwd.as_deref(), &projects)
+                .unwrap_or_else(|| "未归属项目".into());
             let entry = project_tokens.entry(project).or_insert((0, None));
             entry.0 += thread.tokens_used;
             if entry.1.is_none() {
@@ -1070,7 +1150,9 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
         .copied()
         .filter(|(sample, _)| sample.at_ms >= now - 8 * 3_600_000)
         .collect();
-    let active_has_samples = recent.iter().any(|(_, id)| same_account(*id, &active_codex_id));
+    let active_has_samples = recent
+        .iter()
+        .any(|(_, id)| same_account(*id, &active_codex_id));
     let target_id = if active_has_samples {
         active_codex_id.clone()
     } else {
@@ -1122,9 +1204,19 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
                 tokens,
                 sessions,
                 last_active_at: (last > 0).then(|| util::date_from_ms(last)),
-                primary_remaining: account.quota.as_ref().and_then(|q| q.primary.as_ref().map(|w| w.remaining_percent)),
-                secondary_remaining: account.quota.as_ref().and_then(|q| q.secondary.as_ref().map(|w| w.remaining_percent)),
-                quota_fetched_at: account.quota.as_ref().map(|q| q.fetched_at.clone()).filter(|s| !s.is_empty()),
+                primary_remaining: account
+                    .quota
+                    .as_ref()
+                    .and_then(|q| q.primary.as_ref().map(|w| w.remaining_percent)),
+                secondary_remaining: account
+                    .quota
+                    .as_ref()
+                    .and_then(|q| q.secondary.as_ref().map(|w| w.remaining_percent)),
+                quota_fetched_at: account
+                    .quota
+                    .as_ref()
+                    .map(|q| q.fetched_at.clone())
+                    .filter(|s| !s.is_empty()),
                 active: active_id.as_deref() == Some(account.id.as_str()),
             }
         })
@@ -1148,7 +1240,10 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
         }
     }
     account_rows.sort_by(|left, right| right.tokens.cmp(&left.tokens));
-    totals.active_accounts = account_rows.iter().filter(|a| a.tokens > 0 || a.sessions > 0).count() as u32;
+    totals.active_accounts = account_rows
+        .iter()
+        .filter(|a| a.tokens > 0 || a.sessions > 0)
+        .count() as u32;
 
     // ---- recent sessions (threads DB + sessions that only exist in rollouts) ----
     let mut sessions: Vec<FusionSession> = threads_in_range
@@ -1158,7 +1253,8 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
             id: thread.id.clone(),
             title: thread.title.clone(),
             model: thread.model.clone(),
-            account_name: resolve_account(thread.account_id.as_deref(), None).map(service::display_name),
+            account_name: resolve_account(thread.account_id.as_deref(), None)
+                .map(service::display_name),
             project: project_for(thread.cwd.as_deref(), &projects),
             cwd: thread.cwd.clone(),
             git_branch: thread.git_branch.clone(),
@@ -1171,7 +1267,9 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
     let known_sessions: HashSet<&str> = threads.iter().map(|thread| thread.id.as_str()).collect();
     let mut rollout_only = Vec::new();
     for summary in &summaries {
-        let Some(session_id) = summary.session_id.as_deref() else { continue };
+        let Some(session_id) = summary.session_id.as_deref() else {
+            continue;
+        };
         if known_sessions.contains(session_id) {
             continue;
         }
@@ -1195,8 +1293,11 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
             id: session_id.to_string(),
             title: format!("会话 {}", session_id.chars().take(8).collect::<String>()),
             model,
-            account_name: resolve_account(summary.account_id.as_deref(), summary.user_id.as_deref())
-                .map(service::display_name),
+            account_name: resolve_account(
+                summary.account_id.as_deref(),
+                summary.user_id.as_deref(),
+            )
+            .map(service::display_name),
             project: project_for(summary.cwd.as_deref(), &projects),
             cwd: summary.cwd.clone(),
             git_branch: None,
@@ -1213,7 +1314,13 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
     sessions.truncate(MAX_SESSIONS + 10);
 
     // ---- burn rate / exhaustion forecast ----
-    let mut burn = compute_burn(&burn_candidates, &summaries, resolve_account, &target_id, now);
+    let mut burn = compute_burn(
+        &burn_candidates,
+        &summaries,
+        resolve_account,
+        &target_id,
+        now,
+    );
     burn.account_id = target_id.clone();
     burn.account_name = target_name.clone();
 
@@ -1239,14 +1346,18 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
         events.sort_by_key(|(at, _)| *at);
         events
     };
-    let mut calibration_samples: Vec<&RateSample> = burn_candidates.iter().map(|(sample, _)| *sample).collect();
+    let mut calibration_samples: Vec<&RateSample> =
+        burn_candidates.iter().map(|(sample, _)| *sample).collect();
     calibration_samples.sort_by_key(|sample| sample.at_ms);
-    let calibration = compute_calibration(&calibration_samples, &target_events, burn.primary_remaining);
+    let calibration =
+        compute_calibration(&calibration_samples, &target_events, burn.primary_remaining);
     // Without a measurable quota slope, fall back to the calibrated token rate.
     if burn.minutes_to_exhaustion.is_none() {
-        if let (Some(tokens_per_percent), Some(tokens_per_hour), Some(remaining)) =
-            (calibration.tokens_per_percent, burn.tokens_per_hour, burn.primary_remaining)
-        {
+        if let (Some(tokens_per_percent), Some(tokens_per_hour), Some(remaining)) = (
+            calibration.tokens_per_percent,
+            burn.tokens_per_hour,
+            burn.primary_remaining,
+        ) {
             if tokens_per_percent > 0.0 && tokens_per_hour > 0.0 && remaining > 0.0 {
                 let percent_per_hour = tokens_per_hour / tokens_per_percent;
                 if percent_per_hour > 0.01 {
@@ -1303,7 +1414,11 @@ fn overview_at(state: &AppState, range_hours: u32, codex_home: &Path) -> FusionO
     }
 }
 
-fn compute_calibration(samples: &[&RateSample], events: &[(i64, u64)], primary_remaining: Option<f64>) -> FusionCalibration {
+fn compute_calibration(
+    samples: &[&RateSample],
+    events: &[(i64, u64)],
+    primary_remaining: Option<f64>,
+) -> FusionCalibration {
     let mut tokens_sum = 0.0f64;
     let mut percent_sum = 0.0f64;
     let mut count = 0u32;
@@ -1350,7 +1465,11 @@ fn format_minutes(minutes: f64) -> String {
     if minutes < 60.0 {
         return format!("{} 分钟", minutes.round() as i64);
     }
-    format!("{} 小时 {} 分", (minutes / 60.0).floor() as i64, (minutes % 60.0).round() as i64)
+    format!(
+        "{} 小时 {} 分",
+        (minutes / 60.0).floor() as i64,
+        (minutes % 60.0).round() as i64
+    )
 }
 
 fn compute_insights(
@@ -1372,9 +1491,21 @@ fn compute_insights(
         }
         let is_active = active_id == Some(account.id.as_str());
         out.push(FusionInsight {
-            key: if is_active { "reauth-active".into() } else { format!("reauth:{}", account.id) },
-            severity: if is_active { "danger".into() } else { "warn".into() },
-            title: if is_active { "当前账户需要重新登录".into() } else { "账户需要重新登录".into() },
+            key: if is_active {
+                "reauth-active".into()
+            } else {
+                format!("reauth:{}", account.id)
+            },
+            severity: if is_active {
+                "danger".into()
+            } else {
+                "warn".into()
+            },
+            title: if is_active {
+                "当前账户需要重新登录".into()
+            } else {
+                "账户需要重新登录".into()
+            },
             detail: format!(
                 "{} 的登录已失效，请在 Codex 中重新登录后使用「同步本机登录」。",
                 service::display_name(account)
@@ -1389,7 +1520,12 @@ fn compute_insights(
                         key: "low-quota".into(),
                         severity: "warn".into(),
                         title: "当前账户额度偏低".into(),
-                        detail: format!("{} 最低剩余 {:.0}%，低于提醒阈值 {:.0}%。", service::display_name(active), lowest, threshold),
+                        detail: format!(
+                            "{} 最低剩余 {:.0}%，低于提醒阈值 {:.0}%。",
+                            service::display_name(active),
+                            lowest,
+                            threshold
+                        ),
                     });
                 }
             }
@@ -1413,7 +1549,12 @@ fn compute_insights(
         }
     }
     if totals.input > 0 && totals.cache_hit_rate >= 0.5 {
-        let recent: Vec<&FusionBucket> = buckets.iter().rev().take(4).filter(|bucket| bucket.input > 0).collect();
+        let recent: Vec<&FusionBucket> = buckets
+            .iter()
+            .rev()
+            .take(4)
+            .filter(|bucket| bucket.input > 0)
+            .collect();
         if recent.len() >= 2 {
             let recent_input: u64 = recent.iter().map(|bucket| bucket.input).sum();
             let recent_cached: u64 = recent.iter().map(|bucket| bucket.cached).sum();
@@ -1452,7 +1593,10 @@ fn compute_insights(
                 key: "exhaustion".into(),
                 severity: "warn".into(),
                 title: "预计 1 小时内额度耗尽".into(),
-                detail: format!("按当前速度约 {} 后耗尽，可考虑提前切换账户。", format_minutes(minutes)),
+                detail: format!(
+                    "按当前速度约 {} 后耗尽，可考虑提前切换账户。",
+                    format_minutes(minutes)
+                ),
             });
         }
     }
@@ -1487,7 +1631,9 @@ fn compute_burn<'a>(
     // Group by window (resets_at) so a reset never looks like a drop in usage.
     let mut by_window: HashMap<i64, Vec<&RateSample>> = HashMap::new();
     for (sample, _) in candidates {
-        let Some(used) = sample.primary_used else { continue };
+        let Some(used) = sample.primary_used else {
+            continue;
+        };
         let key = sample.primary_resets_at.unwrap_or(0);
         let _ = used;
         by_window.entry(key).or_default().push(*sample);
@@ -1507,7 +1653,9 @@ fn compute_burn<'a>(
     let last = (*samples.last().unwrap()).clone();
     let used = last.primary_used.unwrap_or(0.0);
     let span_hours = (last.at_ms - first.at_ms) as f64 / 3_600_000.0;
-    let slope = if span_hours >= 0.1 && last.primary_used.unwrap_or(0.0) >= first.primary_used.unwrap_or(0.0) {
+    let slope = if span_hours >= 0.1
+        && last.primary_used.unwrap_or(0.0) >= first.primary_used.unwrap_or(0.0)
+    {
         let delta = last.primary_used.unwrap_or(0.0) - first.primary_used.unwrap_or(0.0);
         (delta / span_hours).max(0.0)
     } else {
@@ -1526,8 +1674,13 @@ fn compute_burn<'a>(
     let mut earliest = now;
     for summary in summaries {
         let owner = resolve_account(summary.account_id.as_deref(), summary.user_id.as_deref());
-        let matches = match (active_codex_id, owner.as_ref().map(|a| a.account_id.clone())) {
-            (Some(active), Some(account)) => account.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(active)),
+        let matches = match (
+            active_codex_id,
+            owner.as_ref().map(|a| a.account_id.clone()),
+        ) {
+            (Some(active), Some(account)) => account
+                .as_deref()
+                .is_some_and(|id| id.eq_ignore_ascii_case(active)),
             _ => true,
         };
         if !matches {
@@ -1563,7 +1716,9 @@ fn compute_burn<'a>(
         primary_used: Some(used),
         primary_remaining: Some((100.0 - used).clamp(0.0, 100.0)),
         secondary_used: last.secondary_used,
-        secondary_remaining: last.secondary_used.map(|value| (100.0 - value).clamp(0.0, 100.0)),
+        secondary_remaining: last
+            .secondary_used
+            .map(|value| (100.0 - value).clamp(0.0, 100.0)),
         window_minutes: last.primary_window_minutes,
         minutes_to_exhaustion: minutes,
         projected_at: minutes.map(|m| util::date_from_ms(now + (m * 60_000.0) as i64)),
@@ -1623,7 +1778,12 @@ mod tests {
                 "type":"token_count","rate_limits":{"limit_id":"premium","plan_type":"plus",
                     "primary":null,"secondary":null}}}),
         ];
-        let text = lines.iter().map(|v| v.to_string()).collect::<Vec<_>>().join("\n") + "\n";
+        let text = lines
+            .iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
         fs::write(&path, text).unwrap();
         let summary = parse_rollout(&path, 1_000, 100);
         assert_eq!(summary.account_id.as_deref(), Some("acc-1"));
@@ -1631,7 +1791,16 @@ mod tests {
         assert_eq!(summary.cli_version.as_deref(), Some("0.180.0"));
         assert_eq!(summary.usage.len(), 1);
         let event = &summary.usage[0];
-        assert_eq!((event.input, event.cached, event.output, event.reasoning, event.total), (1000, 600, 200, 50, 1200));
+        assert_eq!(
+            (
+                event.input,
+                event.cached,
+                event.output,
+                event.reasoning,
+                event.total
+            ),
+            (1000, 600, 200, 50, 1200)
+        );
         assert_eq!(event.model.as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(event.thread_id.as_deref(), Some("thread-1"));
         // The empty "premium" snapshot must not replace the real quota reading.
@@ -1642,6 +1811,35 @@ mod tests {
         assert_eq!(sample.secondary_used, Some(97.0));
         assert_eq!(sample.primary_window_minutes, Some(300.0));
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn quota_pass_preserves_analytics_cache() {
+        let root = temp_dir();
+        let sessions = root.join("sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        for i in 0..12 {
+            fs::write(sessions.join(format!("rollout-{i}.jsonl")), "{}").unwrap();
+        }
+        let mut cache = FusionCache::default();
+        assert_eq!(
+            scan_rollouts(&root, &mut cache, MAX_ROLLOUT_FILES).len(),
+            12
+        );
+        assert_eq!(scan_rollouts(&root, &mut cache, 8).len(), 8);
+        assert_eq!(cache.rollouts.len(), 12);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn separate_model_limit_does_not_overwrite_main_quota() {
+        let mut summary = RolloutSummary::default();
+        parse_rate(
+            &mut summary,
+            &json!({"payload":{"rate_limits":{"limit_id":"review","primary":{"used_percent":98}}}}),
+            1,
+        );
+        assert!(summary.rates.is_empty());
     }
 
     #[test]
@@ -1662,10 +1860,16 @@ mod tests {
         assert_eq!(primary.label, "5 小时窗口");
         assert_eq!(primary.remaining_percent, 96.0);
         assert_eq!(primary.window_seconds, Some(18000.0));
-        assert_eq!(primary.resets_at.as_deref(), Some("2026-12-24T11:24:35.000Z"));
+        assert_eq!(
+            primary.resets_at.as_deref(),
+            Some("2026-12-24T11:24:35.000Z")
+        );
         let secondary = snapshot.secondary.unwrap();
         assert_eq!(secondary.label, "每周窗口");
-        assert_eq!(secondary.resets_at.as_deref(), Some("2026-12-27T07:01:18.000Z"));
+        assert_eq!(
+            secondary.resets_at.as_deref(),
+            Some("2026-12-27T07:01:18.000Z")
+        );
         assert_eq!(secondary.limit_reached, Some(false));
         assert!(!snapshot.limit_reached);
         let mut empty = sample.clone();
@@ -1686,7 +1890,10 @@ mod tests {
         assert!(profile.present);
         assert_eq!(profile.model.as_deref(), Some("gpt-6.3-astra"));
         assert_eq!(profile.reasoning_effort.as_deref(), Some("high"));
-        assert_eq!(profile.mcp_servers, vec!["docs".to_string(), "node_repl".to_string()]);
+        assert_eq!(
+            profile.mcp_servers,
+            vec!["docs".to_string(), "node_repl".to_string()]
+        );
         assert_eq!(profile.plugin_count, 1);
         assert_eq!(profile.marketplace_count, 1);
         assert!(profile.warnings.iter().any(|w| w.contains("完全访问")));
@@ -1697,13 +1904,22 @@ mod tests {
     fn project_lookup_matches_longest_root_and_falls_back_to_folder() {
         let mut projects = HashMap::new();
         projects.insert(normalize_path("E:\\GitHub"), "GitHub".to_string());
-        projects.insert(normalize_path("\\\\?\\E:\\GitHub\\CodexVault"), "CodexVault".to_string());
+        projects.insert(
+            normalize_path("\\\\?\\E:\\GitHub\\CodexVault"),
+            "CodexVault".to_string(),
+        );
         assert_eq!(
             project_for(Some("E:/GitHub/CodexVault/ui"), &projects).as_deref(),
             Some("CodexVault")
         );
-        assert_eq!(project_for(Some("E:\\GitHub\\Other"), &projects).as_deref(), Some("GitHub"));
-        assert_eq!(project_for(Some("D:\\Standalone\\Demo"), &projects).as_deref(), Some("demo"));
+        assert_eq!(
+            project_for(Some("E:\\GitHub\\Other"), &projects).as_deref(),
+            Some("GitHub")
+        );
+        assert_eq!(
+            project_for(Some("D:\\Standalone\\Demo"), &projects).as_deref(),
+            Some("demo")
+        );
         assert_eq!(project_for(None, &projects), None);
     }
 
@@ -1829,7 +2045,11 @@ mod tests {
     fn fuses_rollout_quota_and_aggregates_usage() {
         let dir = temp_dir();
         let codex_home = dir.join("codex");
-        let sessions = codex_home.join("sessions").join("2026").join("12").join("26");
+        let sessions = codex_home
+            .join("sessions")
+            .join("2026")
+            .join("12")
+            .join("26");
         fs::create_dir_all(&sessions).unwrap();
         let now = util::now_ms();
         let at = util::date_from_ms(now - 60_000);
@@ -1846,8 +2066,17 @@ mod tests {
                     "secondary":{"used_percent":90,"window_minutes":10080,"resets_at":1798354878},
                     "credits":{"has_credits":false,"unlimited":false,"balance":"0"}}}}),
         ];
-        let text = lines.iter().map(|value| value.to_string()).collect::<Vec<_>>().join("\n") + "\n";
-        fs::write(sessions.join("rollout-2026-12-26T00-00-00-thread-1.jsonl"), text).unwrap();
+        let text = lines
+            .iter()
+            .map(|value| value.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        fs::write(
+            sessions.join("rollout-2026-12-26T00-00-00-thread-1.jsonl"),
+            text,
+        )
+        .unwrap();
 
         let conn = Connection::open(codex_home.join("state_5.sqlite")).unwrap();
         conn.execute_batch(

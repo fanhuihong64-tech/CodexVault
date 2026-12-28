@@ -1,6 +1,6 @@
 {
   "name": "codex-vault",
-  "version": "2.1.0",
+  "version": "2.5.0",
   "description": "CodexVault — local-first credential vault and quota ledger for Codex / ChatGPT accounts.",
   "author": "Zaaaki",
   "license": "MIT",
@@ -13,24 +13,18 @@
   "bugs": {
     "url": "https://github.com/fanhuihong64-tech/CodexVault/issues"
   },
-  "main": "out/main/index.js",
   "scripts": {
-    "dev": "electron-vite dev",
-    "start": "electron-vite preview",
-    "build": "node -e \"require('node:fs').rmSync('out',{recursive:true,force:true})\" && electron-vite build",
-    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "vitest run",
-    "test:watch": "vitest",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "typecheck": "tsc --noEmit -p ui/tsconfig.json",
+    "test": "vitest run && cargo test --locked --manifest-path src-tauri/Cargo.toml",
     "smoke": "node scripts/smoke.mjs",
     "icons": "node scripts/generate-icons.mjs",
-    "theme:gen": "node scripts/gen-dark-theme.mjs",
     "ui:dev": "vite --config ui/vite.config.mts",
-    "ui:build": "tsc --noEmit -p ui/tsconfig.json && vite build --config ui/vite.config.mts",
-    "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build",
-    "dist:win": "npm run build && electron-builder --win --x64",
-    "dist:win:dir": "npm run build && electron-builder --win --x64 --dir",
-    "dist:mac": "npm run build && electron-builder --mac"
+    "ui:build": "npm run typecheck && vite build --config ui/vite.config.mts",
+    "tauri:dev": "npm run dev",
+    "tauri:build": "npm run build",
+    "dist:win": "npm run icons && npm run build && node scripts/release.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
@@ -44,15 +38,13 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
-    "electron": "^45.8.1",
-    "electron-builder": "^26.18.0",
-    "electron-vite": "^6.0.0",
     "playwright-core": "^1.66.0",
     "png-to-ico": "^3.0.2",
-    "png2icons": "^2.0.1",
     "sharp": "^0.35.6",
     "typescript": "5.9",
     "vite": "^8.4.4",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "@tauri-apps/cli": "2.11.4",
+    "prettier": "3.6.2"
   }
 }

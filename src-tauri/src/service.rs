@@ -3,9 +3,9 @@ use crate::codex_home;
 use crate::credential;
 use crate::diagnostics;
 use crate::fusion::FusionCache;
+use crate::maintenance::{self, Maintenance};
 use crate::model::*;
 use crate::netutil;
-use crate::maintenance::{self, Maintenance};
 use crate::process;
 use crate::scanner::{CandidatePayload, LocalScanner};
 use crate::store::{AccountPatch, VaultStore};
@@ -20,7 +20,7 @@ use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const APP_VERSION: &str = "2.1.0";
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_BACKEND_URL: &str = "https://codex-cloud-backend.chatgpt.com/";
 
 pub struct AppState {
@@ -39,7 +39,11 @@ impl AppState {
         let _ = fs::create_dir_all(data_dir.join("logs"));
         let mut store = VaultStore::new(&data_dir);
         store.load();
-        let capabilities = capabilities::detect_codex_capabilities();
+        let capabilities = CodexCapabilities {
+            env_proxy_required: true,
+            source: "pending".into(),
+            ..Default::default()
+        };
         let history = load_history(&data_dir);
         let state = Self {
             maintenance: Maintenance::new(),
@@ -119,14 +123,19 @@ fn detect_runtime(store: &VaultStore, history: &HistorySummary) -> RuntimeDetect
     let auth_path = codex_home::resolve_shared_auth_path();
     let auth_file_present = auth_path.is_file();
     let mut auth_matches_active = false;
-    let active = store.active_account_id.as_ref().and_then(|id| store.get_account(id));
+    let active = store
+        .active_account_id
+        .as_ref()
+        .and_then(|id| store.get_account(id));
     let mut local_auth_email = None;
     let mut local_auth_account_id = None;
     if auth_file_present {
         if let Ok(raw) = fs::read_to_string(&auth_path) {
             if let Ok(parsed) = credential::parse_auth_json(&raw) {
                 let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
-                auth_matches_active = active.as_ref().is_some_and(|a| crate::login::matches_identity(a, &meta));
+                auth_matches_active = active
+                    .as_ref()
+                    .is_some_and(|a| crate::login::matches_identity(a, &meta));
                 local_auth_email = meta.email;
                 local_auth_account_id = meta.account_id;
             }
@@ -139,7 +148,14 @@ fn detect_runtime(store: &VaultStore, history: &HistorySummary) -> RuntimeDetect
                 let expiry = crate::jwt::token_expiry_ms(secret.access_token.as_deref());
                 let usable = secret.access_token.is_some()
                     && expiry.map(|e| e > util::now_ms()).unwrap_or(true);
-                (usable, secret.refresh_token.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false))
+                (
+                    usable,
+                    secret
+                        .refresh_token
+                        .as_deref()
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false),
+                )
             }
             Err(_) => (false, acc.has_refresh_token),
         },
@@ -171,8 +187,15 @@ fn detect_runtime(store: &VaultStore, history: &HistorySummary) -> RuntimeDetect
         auth_matches_active,
         token_usable,
         refresh_token_present,
-        active_quota_status: active.as_ref().map(active_quota_status).unwrap_or_else(|| "unknown".into()),
-        history_state: if history.thread_database_present { "ready".into() } else { "partial".into() },
+        active_quota_status: active
+            .as_ref()
+            .map(active_quota_status)
+            .unwrap_or_else(|| "unknown".into()),
+        history_state: if history.thread_database_present {
+            "ready".into()
+        } else {
+            "partial".into()
+        },
         session_files: history.session_files,
         archived_files: history.archived_files,
         codex_process_running: processes.running,
@@ -191,7 +214,13 @@ pub(crate) fn snapshot_from_store(store: &VaultStore) -> VaultSnapshot {
         settings: store.settings.clone(),
         meta: VaultMeta {
             data_dir: store.data_dir.to_string_lossy().to_string(),
-            platform: if cfg!(windows) { "win32".into() } else if cfg!(target_os = "macos") { "darwin".into() } else { "linux".into() },
+            platform: if cfg!(windows) {
+                "win32".into()
+            } else if cfg!(target_os = "macos") {
+                "darwin".into()
+            } else {
+                "linux".into()
+            },
             app_version: APP_VERSION.into(),
             encryption_available: crate::dpapi::encryption_available(&store.data_dir),
             codex_home: inspection.summary.codex_home.clone(),
@@ -226,7 +255,9 @@ fn sync_user_env_inner(state: &AppState) {
     }
 }
 
-pub(crate) fn child_env_for_proxy(proxy: Option<&netutil::SystemProxyInfo>) -> (BTreeMap<String, String>, bool) {
+pub(crate) fn child_env_for_proxy(
+    proxy: Option<&netutil::SystemProxyInfo>,
+) -> (BTreeMap<String, String>, bool) {
     match proxy {
         Some(info) => {
             let (env, applied, _) = capabilities::codex_child_env(Some(&info.url), &info.bypass);
@@ -251,9 +282,15 @@ pub(crate) fn upsert_from_parsed(
 ) -> Result<AddResult, String> {
     let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
     let now = util::now_iso();
-    let existing = existing_id.and_then(|id| store.get_account(id)).or_else(|| {
-        store.accounts.iter().find(|a| crate::login::matches_identity(a, &meta)).cloned()
-    });
+    let existing = existing_id
+        .and_then(|id| store.get_account(id))
+        .or_else(|| {
+            store
+                .accounts
+                .iter()
+                .find(|a| crate::login::matches_identity(a, &meta))
+                .cloned()
+        });
     let mut payload = parsed.payload;
     if let Some(old) = &existing {
         if !crate::login::matches_identity(old, &meta) {
@@ -264,7 +301,11 @@ pub(crate) fn upsert_from_parsed(
         }
     }
     let cipher = store.encrypt_secret(&payload)?;
-    let action = if existing.is_some() { "updated" } else { "created" };
+    let action = if existing.is_some() {
+        "updated"
+    } else {
+        "created"
+    };
     let mut account = if let Some(old) = existing {
         old
     } else {
@@ -330,14 +371,17 @@ pub async fn get_snapshot(state: tauri::State<'_, AppState>) -> Result<VaultSnap
 }
 
 #[tauri::command]
-pub fn scan_local(state: tauri::State<'_, AppState>) -> ScanResult {
+pub async fn scan_local(state: tauri::State<'_, AppState>) -> Result<ScanResult, String> {
     let store = state.store.lock().unwrap();
     let mut scanner = state.scanner.lock().unwrap();
-    scanner.scan(&store.accounts)
+    Ok(scanner.scan(&store.accounts))
 }
 
 #[tauri::command]
-pub fn import_local(state: tauri::State<'_, AppState>, candidate_id: String) -> Result<AddResult, String> {
+pub async fn import_local(
+    state: tauri::State<'_, AppState>,
+    candidate_id: String,
+) -> Result<AddResult, String> {
     let _operation = state.maintenance.operation()?;
     let payload: CandidatePayload = {
         let scanner = state.scanner.lock().unwrap();
@@ -359,7 +403,10 @@ pub fn import_local(state: tauri::State<'_, AppState>, candidate_id: String) -> 
 }
 
 #[tauri::command]
-pub fn add_credential(state: tauri::State<'_, AppState>, input: AddCredentialInput) -> Result<AddResult, String> {
+pub async fn add_credential(
+    state: tauri::State<'_, AppState>,
+    input: AddCredentialInput,
+) -> Result<AddResult, String> {
     let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     match input {
@@ -403,11 +450,22 @@ pub fn add_credential(state: tauri::State<'_, AppState>, input: AddCredentialInp
 }
 
 #[tauri::command]
-pub fn update_account(state: tauri::State<'_, AppState>, id: String, patch: Value) -> Result<VaultSnapshot, String> {
+pub async fn update_account(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    patch: Value,
+) -> Result<VaultSnapshot, String> {
+    let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     let clean = AccountPatch {
-        label: patch.get("label").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        note: patch.get("note").and_then(|v| v.as_str()).map(|s| s.to_string()),
+        label: patch
+            .get("label")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        note: patch
+            .get("note")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
         ..Default::default()
     };
     store.update_account(&id, clean)?;
@@ -415,7 +473,10 @@ pub fn update_account(state: tauri::State<'_, AppState>, id: String, patch: Valu
 }
 
 #[tauri::command]
-pub fn remove_account(state: tauri::State<'_, AppState>, id: String) -> Result<VaultSnapshot, String> {
+pub async fn remove_account(
+    state: tauri::State<'_, AppState>,
+    id: String,
+) -> Result<VaultSnapshot, String> {
     let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     if store.active_account_id.as_deref() == Some(&id) {
@@ -458,7 +519,11 @@ pub async fn switch_account(
 }
 
 #[tauri::command]
-pub fn resume_action(state: tauri::State<'_, AppState>, id: String, action: String) -> Result<ResumeActionResult, String> {
+pub async fn resume_action(
+    state: tauri::State<'_, AppState>,
+    id: String,
+    action: String,
+) -> Result<ResumeActionResult, String> {
     let mut store = state.store.lock().unwrap();
     let mut prompt = None;
     let mut rp = store.resume_point.clone();
@@ -481,7 +546,10 @@ pub fn resume_action(state: tauri::State<'_, AppState>, id: String, action: Stri
 }
 
 #[tauri::command]
-pub fn update_settings(state: tauri::State<'_, AppState>, patch: Value) -> Result<VaultSnapshot, String> {
+pub async fn update_settings(
+    state: tauri::State<'_, AppState>,
+    patch: Value,
+) -> Result<VaultSnapshot, String> {
     let mut store = state.store.lock().unwrap();
     store.update_settings(&patch)?;
     let snapshot = snapshot_from_store(&store);
@@ -498,12 +566,21 @@ pub fn update_settings(state: tauri::State<'_, AppState>, patch: Value) -> Resul
 }
 
 #[tauri::command]
-pub fn totp_code(state: tauri::State<'_, AppState>, account_id: String) -> Result<TotpCodeResult, String> {
+pub fn totp_code(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+) -> Result<TotpCodeResult, String> {
     let store = state.store.lock().unwrap();
-    let account = store.get_account(&account_id).ok_or_else(|| "账户不存在或已被移除。".to_string())?;
+    let account = store
+        .get_account(&account_id)
+        .ok_or_else(|| "账户不存在或已被移除。".to_string())?;
     let secret = store.decrypt_secret(&account)?;
-    let login = secret.login.ok_or_else(|| "该账户未保存登录/TOTP 信息。".to_string())?;
-    let raw = login.totp_secret.ok_or_else(|| "该账户未配置 TOTP。".to_string())?;
+    let login = secret
+        .login
+        .ok_or_else(|| "该账户未保存登录/TOTP 信息。".to_string())?;
+    let raw = login
+        .totp_secret
+        .ok_or_else(|| "该账户未配置 TOTP。".to_string())?;
     totp::generate_totp(
         &raw,
         login.totp_digits,
@@ -514,7 +591,9 @@ pub fn totp_code(state: tauri::State<'_, AppState>, account_id: String) -> Resul
 }
 
 #[tauri::command]
-pub fn open_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlResult, String> {
+pub async fn open_codex(
+    state: tauri::State<'_, AppState>,
+) -> Result<CodexAppControlResult, String> {
     let _operation = state.maintenance.operation()?;
     let detection = process::detect_codex_processes();
     let snapshot = get_snapshot_inner(&state);
@@ -541,7 +620,11 @@ pub fn open_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlRe
         was_running: Some(false),
         launched: Some(true),
         path: launch.path,
-        message: if applied { "已通过系统代理打开 Codex".into() } else { "已打开 Codex".into() },
+        message: if applied {
+            "已通过系统代理打开 Codex".into()
+        } else {
+            "已打开 Codex".into()
+        },
         snapshot: get_snapshot_inner(&state),
         ..Default::default()
     })
@@ -569,22 +652,34 @@ pub fn close_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlR
         changed: result.closed > 0,
         was_running: Some(true),
         closed: Some(result.closed),
-        failed: Some(if after.running { result.failed.max(1) } else { 0 }),
-        message: if after.running { "Codex 未能完全关闭".into() } else { "已关闭 Codex".into() },
+        failed: Some(if after.running {
+            result.failed.max(1)
+        } else {
+            0
+        }),
+        message: if after.running {
+            "Codex 未能完全关闭".into()
+        } else {
+            "已关闭 Codex".into()
+        },
         snapshot: get_snapshot_inner(&state),
         ..Default::default()
     })
 }
 
 #[tauri::command]
-pub fn repair_codex_network(state: tauri::State<'_, AppState>) -> Result<CodexNetworkRepairResult, String> {
+pub async fn repair_codex_network(
+    state: tauri::State<'_, AppState>,
+) -> Result<CodexNetworkRepairResult, String> {
     let _operation = state.maintenance.operation()?;
     repair_codex_network_inner(&state)
 }
 
 /// Restarts Codex with the system proxy environment. Shared by the manual
 /// command and the automatic network guard.
-pub(crate) fn repair_codex_network_inner(state: &AppState) -> Result<CodexNetworkRepairResult, String> {
+pub(crate) fn repair_codex_network_inner(
+    state: &AppState,
+) -> Result<CodexNetworkRepairResult, String> {
     let proxy = netutil::detect_system_proxy()
         .ok_or_else(|| "未检测到可用的系统 HTTP 代理。请先启动 VPN/代理后重试。".to_string())?;
     let (env, applied) = child_env_for_proxy(Some(&proxy));
@@ -607,14 +702,21 @@ pub(crate) fn repair_codex_network_inner(state: &AppState) -> Result<CodexNetwor
     }
     let enabled = state.store.lock().unwrap().settings.codex_global_proxy_env;
     if enabled {
-        let _ = netutil::apply_user_proxy_env(&proxy.url, &user_env_state_path(&state), &proxy.bypass);
+        let _ =
+            netutil::apply_user_proxy_env(&proxy.url, &user_env_state_path(&state), &proxy.bypass);
     }
     let action = if was_running { "重启" } else { "打开" };
     let ok_host = netutil::proxy_host_label(&proxy.url);
     let message = if launch.env_applied.unwrap_or(false) || applied {
-        format!("已应用系统代理 {} 并{} Codex（durable WebSocket 已注入环境变量）", ok_host, action)
+        format!(
+            "已应用系统代理 {} 并{} Codex（durable WebSocket 已注入环境变量）",
+            ok_host, action
+        )
     } else {
-        format!("已{} Codex，但未能注入代理环境变量；durable WebSocket 仍会直连", action)
+        format!(
+            "已{} Codex，但未能注入代理环境变量；durable WebSocket 仍会直连",
+            action
+        )
     };
     Ok(CodexNetworkRepairResult {
         proxy_url: Some(proxy.url),
@@ -628,19 +730,32 @@ pub(crate) fn repair_codex_network_inner(state: &AppState) -> Result<CodexNetwor
 }
 
 #[tauri::command]
-pub fn codex_capabilities(state: tauri::State<'_, AppState>) -> CodexCapabilities {
-    state.capabilities.lock().unwrap().clone()
+pub async fn codex_capabilities(
+    state: tauri::State<'_, AppState>,
+) -> Result<CodexCapabilities, String> {
+    let caps = state.capabilities.lock().unwrap().clone();
+    if caps.source == "pending" {
+        refresh_capabilities(state).await
+    } else {
+        Ok(caps)
+    }
 }
 
 #[tauri::command]
-pub fn refresh_capabilities(state: tauri::State<'_, AppState>) -> CodexCapabilities {
-    let caps = capabilities::detect_codex_capabilities();
+pub async fn refresh_capabilities(
+    state: tauri::State<'_, AppState>,
+) -> Result<CodexCapabilities, String> {
+    let caps = tauri::async_runtime::spawn_blocking(capabilities::detect_codex_capabilities)
+        .await
+        .map_err(|_| "检测 Codex 失败".to_string())?;
     *state.capabilities.lock().unwrap() = caps.clone();
-    caps
+    Ok(caps)
 }
 
 #[tauri::command]
-pub fn diagnostics_summary(state: tauri::State<'_, AppState>) -> DiagnosticsSummary {
+pub async fn diagnostics_summary(
+    state: tauri::State<'_, AppState>,
+) -> Result<DiagnosticsSummary, String> {
     let caps = state.capabilities.lock().unwrap().clone();
     let mut summary = diagnostics::scan(&state.data_dir, &caps);
     if !process::detect_codex_processes().running {
@@ -648,17 +763,21 @@ pub fn diagnostics_summary(state: tauri::State<'_, AppState>) -> DiagnosticsSumm
             reconnect.active = false;
         }
     }
-    summary
+    Ok(summary)
 }
 
 #[tauri::command]
-pub fn diagnostics_clear(state: tauri::State<'_, AppState>) -> Result<DiagnosticsSummary, String> {
+pub async fn diagnostics_clear(
+    state: tauri::State<'_, AppState>,
+) -> Result<DiagnosticsSummary, String> {
     diagnostics::clear_diagnostics(&state.data_dir)?;
-    Ok(diagnostics_summary(state))
+    diagnostics_summary(state).await
 }
 
 #[tauri::command]
-pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkHealthSnapshot, String> {
+pub async fn network_probe(
+    state: tauri::State<'_, AppState>,
+) -> Result<NetworkHealthSnapshot, String> {
     sync_user_env_inner(&state);
     let caps = state.capabilities.lock().unwrap().clone();
     let target = std::env::var("CODEXVAULT_CODEX_BACKEND_URL")
@@ -670,7 +789,10 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
         .as_ref()
         .map(|p| netutil::check_tcp_reachable(Some(&p.url), 1500))
         .unwrap_or(false);
-    let host = url::Url::parse(&target).ok().and_then(|u| u.host_str().map(|s| s.to_string())).unwrap_or_else(|| target.clone());
+    let host = url::Url::parse(&target)
+        .ok()
+        .and_then(|u| u.host_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| target.clone());
     let (dns_ok, dns_addresses, dns_error) = match tokio::task::spawn_blocking({
         let host = host.clone();
         move || {
@@ -680,7 +802,11 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
                     for addr in iter {
                         addrs.push(addr.ip().to_string());
                     }
-                    if addrs.is_empty() { (false, addrs, Some("未解析到地址".into())) } else { (true, addrs, None) }
+                    if addrs.is_empty() {
+                        (false, addrs, Some("未解析到地址".into()))
+                    } else {
+                        (true, addrs, None)
+                    }
                 }
                 Err(err) => (false, addrs, Some(err.to_string())),
             }
@@ -694,13 +820,19 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
     let via = if let Some(p) = proxy.as_ref() {
         http_probe(&target, Some(&p.url), 4000).await
     } else {
-        ProbeCheck { probed: Some(false), ..Default::default() }
+        ProbeCheck {
+            probed: Some(false),
+            ..Default::default()
+        }
     };
     let direct_probed = proxy.is_none() || via.ok != Some(true);
     let direct = if direct_probed {
         http_probe(&target, None, 4000).await
     } else {
-        ProbeCheck { probed: Some(false), ..Default::default() }
+        ProbeCheck {
+            probed: Some(false),
+            ..Default::default()
+        }
     };
     let codex_running = process::detect_codex_processes().running;
     let diag = diagnostics::scan(&state.data_dir, &caps);
@@ -709,16 +841,36 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
     let proxy_configured = proxy.is_some();
     let via_ok = proxy.is_some() && via.ok == Some(true);
     let direct_ok = direct.ok == Some(true);
-    let host_label = proxy.as_ref().map(|p| netutil::proxy_host_label(&p.url)).unwrap_or_default();
+    let host_label = proxy
+        .as_ref()
+        .map(|p| netutil::proxy_host_label(&p.url))
+        .unwrap_or_default();
     let (cause, severity, title, detail, advice) = if !proxy_configured {
         if direct_ok {
-            ("direct-ok", "ok", "直连可用", format!("系统未配置 HTTP(S) 代理，Codex 后端 {} 可直连访问。", target), "无需处理。")
+            (
+                "direct-ok",
+                "ok",
+                "直连可用",
+                format!(
+                    "系统未配置 HTTP(S) 代理，Codex 后端 {} 可直连访问。",
+                    target
+                ),
+                "无需处理。",
+            )
         } else {
             (
                 "no-proxy",
                 "danger",
                 "未配置代理且直连不可用",
-                format!("系统没有可用的 HTTP(S) 代理，直连 {} 失败{}。", target, direct.error.as_deref().map(|e| format!("（{}）", e)).unwrap_or_default()),
+                format!(
+                    "系统没有可用的 HTTP(S) 代理，直连 {} 失败{}。",
+                    target,
+                    direct
+                        .error
+                        .as_deref()
+                        .map(|e| format!("（{}）", e))
+                        .unwrap_or_default()
+                ),
                 "请先启动 VPN/代理（如 FlClash），或检查本机网络。",
             )
         }
@@ -735,7 +887,14 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
             "dns",
             "warn",
             "DNS 解析异常",
-            format!("无法解析 {}{}。", target, dns_error.as_deref().map(|e| format!("（{}）", e)).unwrap_or_default()),
+            format!(
+                "无法解析 {}{}。",
+                target,
+                dns_error
+                    .as_deref()
+                    .map(|e| format!("（{}）", e))
+                    .unwrap_or_default()
+            ),
             "可执行「清理网络残留」刷新 DNS 缓存后重试。",
         )
     } else if !via_ok {
@@ -743,7 +902,15 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
             "proxy-upstream",
             "danger",
             "代理可达但连不上 Codex 后端",
-            format!("经代理 {} 访问 {} 失败{}。", host_label, target, via.error.as_deref().map(|e| format!("（{}）", e)).unwrap_or_default()),
+            format!(
+                "经代理 {} 访问 {} 失败{}。",
+                host_label,
+                target,
+                via.error
+                    .as_deref()
+                    .map(|e| format!("（{}）", e))
+                    .unwrap_or_default()
+            ),
             "代理节点或分流规则可能异常，可切换节点后重试。",
         )
     } else if codex_running && reconnect.active {
@@ -755,7 +922,21 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
             "Codex 可能未带代理环境启动，执行「应用代理并重启 Codex」；1.6.3+ 会注入 NODE_USE_ENV_PROXY。",
         )
     } else {
-        ("healthy", "ok", "网络正常", format!("代理 {} 与 Codex 后端链路均可用{}。", host_label, if codex_running { "，Codex 连接稳定" } else { "" }), "无需处理。")
+        (
+            "healthy",
+            "ok",
+            "网络正常",
+            format!(
+                "代理 {} 与 Codex 后端链路均可用{}。",
+                host_label,
+                if codex_running {
+                    "，Codex 连接稳定"
+                } else {
+                    ""
+                }
+            ),
+            "无需处理。",
+        )
     };
     let checked_at = util::now_iso();
     let probe = NetworkProbeResult {
@@ -775,7 +956,11 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
         },
         dns: ProbeDns {
             ok: dns_ok,
-            addresses: if dns_addresses.is_empty() { None } else { Some(dns_addresses) },
+            addresses: if dns_addresses.is_empty() {
+                None
+            } else {
+                Some(dns_addresses)
+            },
             error: dns_error,
         },
         via_proxy: via,
@@ -812,7 +997,10 @@ pub async fn network_probe(state: tauri::State<'_, AppState>) -> Result<NetworkH
     let user_env = network_user_env(&state);
     let (auto_restart_proxy, codex_global_proxy_env) = {
         let store = state.store.lock().unwrap();
-        (store.settings.auto_restart_proxy, store.settings.codex_global_proxy_env)
+        (
+            store.settings.auto_restart_proxy,
+            store.settings.codex_global_proxy_env,
+        )
     };
     let injection = if caps.env_proxy_required {
         "legacy".to_string()
@@ -849,14 +1037,25 @@ fn network_user_env(_state: &AppState) -> NetworkUserEnvState {
         return NetworkUserEnvState::default();
     }
     let values = netutil::read_user_proxy_env();
-    let selected: BTreeMap<String, String> = ["HTTPS_PROXY", "HTTP_PROXY", "NODE_USE_ENV_PROXY", "NO_PROXY"]
-        .iter()
-        .filter_map(|k| values.get(*k).map(|v| (k.to_string(), v.clone())))
-        .collect();
+    let selected: BTreeMap<String, String> = [
+        "HTTPS_PROXY",
+        "HTTP_PROXY",
+        "NODE_USE_ENV_PROXY",
+        "NO_PROXY",
+    ]
+    .iter()
+    .filter_map(|k| values.get(*k).map(|v| (k.to_string(), v.clone())))
+    .collect();
     NetworkUserEnvState {
         supported: true,
-        applied: selected.get("NODE_USE_ENV_PROXY").map(|s| s == "1").unwrap_or(false)
-            && selected.get("HTTPS_PROXY").map(|s| !s.is_empty()).unwrap_or(false),
+        applied: selected
+            .get("NODE_USE_ENV_PROXY")
+            .map(|s| s == "1")
+            .unwrap_or(false)
+            && selected
+                .get("HTTPS_PROXY")
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
         values: selected,
     }
 }
@@ -903,7 +1102,11 @@ async fn http_probe(url: &str, proxy: Option<&str>, timeout_ms: u64) -> ProbeChe
             ok: Some(false),
             status: None,
             latency_ms: Some(started.elapsed().as_millis() as u64),
-            error: Some(if err.is_timeout() { "连接超时".into() } else { err.to_string() }),
+            error: Some(if err.is_timeout() {
+                "连接超时".into()
+            } else {
+                err.to_string()
+            }),
             probed: Some(true),
         },
     }
@@ -924,7 +1127,10 @@ fn summarize_history(entries: &[NetworkHistoryEntry]) -> NetworkHistorySummary {
     let ok = recent.iter().filter(|e| e.severity == "ok").count() as u32;
     let mut by_cause = Map::new();
     for entry in &recent {
-        let count = by_cause.get(&entry.cause).and_then(|v| v.as_u64()).unwrap_or(0);
+        let count = by_cause
+            .get(&entry.cause)
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         by_cause.insert(entry.cause.clone(), json!(count + 1));
     }
     let bucket_count = 10usize;
@@ -932,7 +1138,8 @@ fn summarize_history(entries: &[NetworkHistoryEntry]) -> NetworkHistorySummary {
     let now_dt = chrono::Utc::now();
     let mut buckets: Vec<NetworkHistoryBucket> = (0..bucket_count)
         .map(|i| {
-            let start = now_dt - chrono::Duration::seconds((bucket_count - 1 - i) as i64 * bucket_secs);
+            let start =
+                now_dt - chrono::Duration::seconds((bucket_count - 1 - i) as i64 * bucket_secs);
             NetworkHistoryBucket {
                 start: start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 ..Default::default()
@@ -955,7 +1162,11 @@ fn summarize_history(entries: &[NetworkHistoryEntry]) -> NetworkHistorySummary {
     NetworkHistorySummary {
         window_minutes,
         total,
-        ok_rate: if total > 0 { (ok as f64) / (total as f64) } else { 0.0 },
+        ok_rate: if total > 0 {
+            (ok as f64) / (total as f64)
+        } else {
+            0.0
+        },
         by_cause,
         buckets,
         latest: entries.last().cloned(),
@@ -972,15 +1183,24 @@ pub fn clear_network_history(state: tauri::State<'_, AppState>) -> Result<(), St
 fn reveal_in_file_manager(dir: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        Command::new("explorer.exe").arg(dir).spawn().map_err(|e| e.to_string())?;
+        Command::new("explorer.exe")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open").arg(dir).spawn().map_err(|e| e.to_string())?;
+        Command::new("open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     #[cfg(all(not(windows), not(target_os = "macos")))]
     {
-        Command::new("xdg-open").arg(dir).spawn().map_err(|e| e.to_string())?;
+        Command::new("xdg-open")
+            .arg(dir)
+            .spawn()
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -1000,7 +1220,11 @@ pub fn open_codex_home() -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn report_client_error(state: tauri::State<'_, AppState>, message: String, stack: Option<String>) -> Result<(), String> {
+pub fn report_client_error(
+    state: tauri::State<'_, AppState>,
+    message: String,
+    stack: Option<String>,
+) -> Result<(), String> {
     diagnostics::append_app_error(&state.data_dir, "renderer", &message, stack.as_deref());
     Ok(())
 }

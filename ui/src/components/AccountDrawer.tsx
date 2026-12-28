@@ -13,11 +13,25 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
-  X
+  X,
 } from 'lucide-react';
 import type { AccountView, TotpCodeResult } from '../types';
-import { accountName, accountStatusLabel, cn, formatDate, formatDateTime, initials, planLabel, quotaWindows, relativeTime, sourceLabel, subscriptionLabel } from '../lib';
-import { GlowCard, Gauge, Pill } from './Glass';
+import {
+  accountName,
+  accountStatusLabel,
+  cn,
+  formatDate,
+  formatDateTime,
+  initials,
+  planLabel,
+  quotaWindows,
+  relativeTime,
+  sourceLabel,
+  subscriptionLabel,
+} from '../lib';
+import { tauri } from '../api';
+import { useResource, historyFor } from '../hooks/useResource';
+import { Card, Gauge, Pill } from './UI';
 
 interface Props {
   account: AccountView | null;
@@ -25,17 +39,48 @@ interface Props {
   refreshing: boolean;
   switching: boolean;
   removing: boolean;
-  totp: TotpCodeResult | null;
+
   onClose: () => void;
   onRefresh: () => void;
   onSwitch: () => void;
   onEdit: (patch: { label?: string; note?: string }) => Promise<void>;
   onRemove: () => void;
-  onTotp: () => void;
+
   onSyncLogin: () => void;
 }
 
-export function AccountDrawer({ account, active, refreshing, switching, removing, totp, onClose, onRefresh, onSwitch, onEdit, onRemove, onTotp, onSyncLogin }: Props) {
+export function AccountDrawer({
+  account,
+  active,
+  refreshing,
+  switching,
+  removing,
+  onClose,
+  onRefresh,
+  onSwitch,
+  onEdit,
+  onRemove,
+  onSyncLogin,
+}: Props) {
+  const [totp, showCode] = useState<TotpCodeResult | null>(null);
+  const [error, showError] = useState('');
+  const onTotp = async () => {
+    if (account)
+      try {
+        showCode(await tauri.totpCode(account.id));
+      } catch (e) {
+        showError(String(e));
+      }
+  };
+  useEffect(() => {
+    if (!totp) return;
+    const until = Date.now() + totp.remainingSeconds * 1000;
+    const timer = setInterval(() => {
+      const remainingSeconds = Math.ceil((until - Date.now()) / 1000);
+      showCode(remainingSeconds > 0 ? { ...totp, remainingSeconds } : null);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [totp?.code]);
   const [editing, setEditing] = useState(false);
   const [label, setLabel] = useState('');
   const [note, setNote] = useState('');
@@ -54,7 +99,13 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
 
   if (!account) return null;
   const name = accountName(account);
-  const windows = quotaWindows(account);
+  const windows = [
+    ...quotaWindows(account),
+    ...(account.quota?.codeReview?.windows || []).map((w) => ({ ...w, label: '审查 · ' + w.label })),
+    ...(account.quota?.additional || []).flatMap((q) =>
+      q.windows.map((w) => ({ ...w, label: q.name + ' · ' + w.label })),
+    ),
+  ];
   const isApi = account.authMode === 'api_key';
 
   const save = async () => {
@@ -62,19 +113,24 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
     try {
       await onEdit({ label, note });
       setEditing(false);
+    } catch (e) {
+      showError(String(e));
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="drawer-layer" role="presentation" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="account-drawer glass-card" role="dialog" aria-modal="true" aria-label="账户详情">
+    <div
+      className="drawer-layer"
+      role="presentation"
+      onMouseDown={(e) => e.target === e.currentTarget && onClose()}
+    >
+      <aside className="account-drawer card" role="dialog" aria-modal="true" aria-label="账户详情">
         <div className="account-drawer__head">
           <div className="account-drawer__identity">
             <span className="avatar avatar--lg">{initials(name)}</span>
             <div>
-              <span className="eyebrow">ACCOUNT SPACE</span>
               <h2>{name}</h2>
               <p>{account.email || '未绑定邮箱'}</p>
             </div>
@@ -85,7 +141,13 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
         </div>
 
         <div className="account-drawer__badges">
-          {active ? <Pill tone="ok" dot>当前使用中</Pill> : <Pill tone="neutral">未激活</Pill>}
+          {active ? (
+            <Pill tone="ok" dot>
+              当前使用中
+            </Pill>
+          ) : (
+            <Pill tone="neutral">未激活</Pill>
+          )}
           <Pill tone="violet">{isApi ? 'API KEY' : planLabel(account.planType)}</Pill>
           <Pill tone={account.status === 'ok' ? 'ok' : account.status === 'reauth' ? 'danger' : 'warn'} dot>
             {accountStatusLabel(account.status)}
@@ -94,6 +156,7 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
         </div>
 
         <div className="account-drawer__scroll">
+          {error && <p className="danger">{error}</p>}
           {account.statusMessage ? (
             <div className={cn('drawer-notice', account.status === 'reauth' && 'is-danger')}>
               <KeyRound size={15} />
@@ -102,16 +165,15 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
           ) : null}
 
           {!isApi ? (
-            <GlowCard className="drawer-card" tone="accent">
+            <Card className="drawer-card" tone="accent">
               <div className="drawer-card__head">
-                <span className="eyebrow">QUOTA WINDOWS</span>
                 <strong>实时额度</strong>
               </div>
               <div className="drawer-gauges">
                 {windows.length ? (
                   windows.map((w, i) => (
                     <Gauge
-                      key={w.kind}
+                      key={i}
                       value={w.remainingPercent}
                       label={w.label.replace('窗口', '') + '剩余'}
                       sublabel={w.resetsAt ? relativeTime(w.resetsAt) + '重置' : '实时额度'}
@@ -123,42 +185,67 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
                   <span className="drawer-empty-text">尚未获取额度，点击刷新额度。</span>
                 )}
               </div>
+              <History account={account} />
               <div className="drawer-card__foot">
-                <span>上次获取 {account.quota?.fetchedAt ? formatDateTime(account.quota.fetchedAt) : '—'}</span>
+                <span>
+                  上次获取 {account.quota?.fetchedAt ? formatDateTime(account.quota.fetchedAt) : '—'}
+                </span>
                 <button type="button" className="text-link" onClick={onRefresh} disabled={refreshing}>
-                  <RefreshCw size={13} className={cn(refreshing && 'spin')} /> {refreshing ? '刷新中' : '刷新额度'}
+                  <RefreshCw size={13} className={cn(refreshing && 'spin')} />{' '}
+                  {refreshing ? '刷新中' : '刷新额度'}
                 </button>
               </div>
-            </GlowCard>
+            </Card>
           ) : null}
 
           <div className="drawer-facts">
             <div>
-              <span><Fingerprint size={14} /> 隔离空间</span>
+              <span>
+                <Fingerprint size={14} /> 隔离空间
+              </span>
               <strong className="mono">{account.spaceId}</strong>
               <small>凭证密文独立存储 · 缓存独立</small>
             </div>
             <div>
-              <span><Clock3 size={14} /> 最近刷新</span>
-              <strong>{account.lastRefreshedAt ? formatDateTime(account.lastRefreshedAt) : '未刷新'}</strong>
+              <span>
+                <Clock3 size={14} /> 最近刷新
+              </span>
+              <strong>
+                {account.lastRefreshedAt ? formatDateTime(account.lastRefreshedAt) : '未刷新'}
+              </strong>
               <small>同步于 {account.lastSyncedAt ? relativeTime(account.lastSyncedAt) : '尚未同步'}</small>
             </div>
             <div>
-              <span><ShieldCheck size={14} /> 令牌状态</span>
-              <strong>{account.hasRefreshToken ? '支持静默续期' : isApi ? 'API Key 固定凭证' : '无刷新令牌'}</strong>
-              <small>令牌后缀 <span className="mono">{account.tokenHint}</span>{account.tokenExpiresAt ? ' · 到期 ' + formatDate(account.tokenExpiresAt) : ''}</small>
+              <span>
+                <ShieldCheck size={14} /> 令牌状态
+              </span>
+              <strong>
+                {account.hasRefreshToken ? '支持静默续期' : isApi ? 'API Key 固定凭证' : '无刷新令牌'}
+              </strong>
+              <small>
+                凭证{account.tokenExpiresAt ? ' · 到期 ' + formatDate(account.tokenExpiresAt) : ''}
+              </small>
             </div>
             <div>
-              <span><CreditCard size={14} /> 订阅</span>
-              <strong>{account.subscription ? subscriptionLabel(account.subscription.state, account.subscription.willRenew) : '未同步'}</strong>
-              <small>{account.subscription?.expiresAt ? '有效期至 ' + formatDate(account.subscription.expiresAt) : '点击刷新额度同步订阅'}</small>
+              <span>
+                <CreditCard size={14} /> 订阅
+              </span>
+              <strong>
+                {account.subscription
+                  ? subscriptionLabel(account.subscription.state, account.subscription.willRenew)
+                  : '未同步'}
+              </strong>
+              <small>
+                {account.subscription?.expiresAt
+                  ? '有效期至 ' + formatDate(account.subscription.expiresAt)
+                  : '点击刷新额度同步订阅'}
+              </small>
             </div>
           </div>
 
           {account.resetCredits?.availableCount ? (
-            <GlowCard className="drawer-card" tone="success">
+            <Card className="drawer-card" tone="success">
               <div className="drawer-card__head">
-                <span className="eyebrow">RATE LIMIT RESET</span>
                 <strong>可用重置额度</strong>
               </div>
               <div className="reset-credit-row">
@@ -168,20 +255,23 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
                   <span>可在额度耗尽时重置核心使用窗口。</span>
                 </div>
               </div>
-            </GlowCard>
+            </Card>
           ) : null}
 
           <div className="drawer-section">
             <div className="drawer-section__head">
-              <span className="eyebrow">CREDENTIAL & SECURITY</span>
+              <strong>凭证</strong>
               <button type="button" className="text-link" onClick={() => setShowSecret((v) => !v)}>
-                {showSecret ? <EyeOff size={13} /> : <Eye size={13} />} {showSecret ? '隐藏敏感字段' : '显示安全字段'}
+                {showSecret ? <EyeOff size={13} /> : <Eye size={13} />}{' '}
+                {showSecret ? '隐藏敏感字段' : '显示安全字段'}
               </button>
             </div>
             <div className="drawer-facts drawer-facts--compact">
               <div>
                 <span>认证方式</span>
-                <strong className="mono">{account.authMode === 'api_key' ? 'api_key' : 'oauth_pkce'}</strong>
+                <strong className="mono">
+                  {account.authMode === 'api_key' ? 'api_key' : 'oauth_pkce'}
+                </strong>
               </div>
               <div>
                 <span>Account ID</span>
@@ -208,13 +298,15 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
                 <strong>{account.totpEnabled ? '已配置' : '未配置'}</strong>
               </div>
             </div>
-            {account.totpEnabled || account.hasLoginSecret ? (
+            {account.totpEnabled ? (
               <div className="totp-box">
                 {totp ? (
                   <>
                     <div className="totp-code">
-                      <strong className="mono">{totp.code.slice(0, 3)} {totp.code.slice(3)}</strong>
-                      <span>{totp.remainingSeconds}s 后刷新</span>
+                      <strong className="mono">
+                        {totp.code.slice(0, 3)} {totp.code.slice(3)}
+                      </strong>
+                      <span>{totp.remainingSeconds}s 后失效</span>
                     </div>
                     <button
                       type="button"
@@ -225,7 +317,7 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
                     </button>
                   </>
                 ) : (
-                  <button type="button" className="btn btn--glass btn--sm" onClick={onTotp}>
+                  <button type="button" className="btn btn--sm" onClick={onTotp}>
                     <KeyRound size={14} /> 生成一次性验证码
                   </button>
                 )}
@@ -235,7 +327,7 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
 
           <div className="drawer-section">
             <div className="drawer-section__head">
-              <span className="eyebrow">IDENTITY & NOTES</span>
+              <strong>备注</strong>
               <button type="button" className="text-link" onClick={() => setEditing((v) => !v)}>
                 <Pencil size={13} /> {editing ? '取消编辑' : '编辑标签与备注'}
               </button>
@@ -244,14 +336,28 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
               <div className="edit-form">
                 <label>
                   <span>账户标签</span>
-                  <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder={account.name || account.email || '例如：主力账户'} />
+                  <input
+                    value={label}
+                    onChange={(e) => setLabel(e.target.value)}
+                    placeholder={account.name || account.email || '例如：主力账户'}
+                  />
                 </label>
                 <label>
                   <span>备注</span>
-                  <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} placeholder="记录用途、团队或计费信息…" />
+                  <textarea
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    rows={3}
+                    placeholder="记录用途、团队或计费信息…"
+                  />
                 </label>
                 <div className="edit-form__actions">
-                  <button type="button" className="btn btn--primary btn--sm" onClick={() => void save()} disabled={saving}>
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    onClick={() => void save()}
+                    disabled={saving}
+                  >
                     {saving ? '保存中…' : '保存修改'}
                   </button>
                 </div>
@@ -259,8 +365,12 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
             ) : (
               <div className="drawer-note">
                 <strong>{account.label || '未设置标签'}</strong>
-                <p>{account.note || '没有备注。点击右上角编辑标签与备注。'}</p>
-                {account.name ? <span><BadgeCheck size={13} /> 身份名称：{account.name}</span> : null}
+                <p>{account.note || '暂无备注'}</p>
+                {account.name ? (
+                  <span>
+                    <BadgeCheck size={13} /> 身份名称：{account.name}
+                  </span>
+                ) : null}
               </div>
             )}
           </div>
@@ -268,32 +378,76 @@ export function AccountDrawer({ account, active, refreshing, switching, removing
 
         <div className="account-drawer__foot">
           {!active ? (
-            <button type="button" className="btn btn--primary" onClick={onSwitch} disabled={switching || account.needsRelogin || isApi}>
+            <button
+              type="button"
+              className="btn btn--primary"
+              onClick={onSwitch}
+              disabled={switching || account.needsRelogin || isApi}
+            >
               {switching ? '切换中…' : account.needsRelogin ? '需要重新登录' : '设为此账户'}
             </button>
           ) : (
-            <span className="drawer-current"><BadgeCheck size={15} /> 当前 Codex 正在使用此账户</span>
+            <span className="drawer-current">
+              <BadgeCheck size={15} /> 当前账户
+            </span>
           )}
           {!isApi ? (
-            <button type="button" className="btn btn--ghost btn--sm" onClick={onSyncLogin} title="在 Codex 中完成登录后，把新令牌同步到保险库">
+            <button
+              type="button"
+              className="btn btn--ghost btn--sm"
+              onClick={onSyncLogin}
+              title="在 Codex 中完成登录后，把新令牌同步到保险库"
+            >
               <RefreshCw size={13} /> 同步本机登录
             </button>
           ) : null}
           {confirmRemove ? (
             <div className="remove-confirm">
               <span>确认移除该账户和隔离空间？</span>
-              <button type="button" className="btn btn--danger btn--sm" onClick={onRemove} disabled={removing}>
+              <button
+                type="button"
+                className="btn btn--danger btn--sm"
+                onClick={onRemove}
+                disabled={removing}
+              >
                 {removing ? '移除中…' : '确认移除'}
               </button>
-              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setConfirmRemove(false)}>取消</button>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setConfirmRemove(false)}
+              >
+                取消
+              </button>
             </div>
           ) : (
-            <button type="button" className="btn btn--ghost btn--danger-text btn--sm" onClick={() => setConfirmRemove(true)} disabled={active}>
+            <button
+              type="button"
+              className="btn btn--ghost btn--danger-text btn--sm"
+              onClick={() => setConfirmRemove(true)}
+              disabled={active}
+            >
               <Trash2 size={13} /> 移除账户
             </button>
           )}
         </div>
       </aside>
+    </div>
+  );
+}
+function History({ account }: { account: AccountView }) {
+  const { data } = useResource(historyFor, account.id, Date.parse(account.lastSyncedAt || '') || 0);
+  const rows = data?.points.slice(-48);
+  if (!rows?.length) return null;
+  return (
+    <div className="quota-history" aria-label="最近短期额度记录">
+      {rows.map((r, i) => (
+        <i
+          key={i}
+          style={{ height: Math.max(3, r.primary ?? 0) + '%' }}
+          title={formatDateTime(r.at) + ' · ' + (r.primary ?? '—') + '% / ' + (r.secondary ?? '—') + '%'}
+        />
+      ))}
     </div>
   );
 }

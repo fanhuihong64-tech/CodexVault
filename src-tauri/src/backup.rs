@@ -391,6 +391,7 @@ fn restore_payload(app: &AppHandle, payload: BackupPayload) -> Result<BackupImpo
         return Err("备份文件中没有账户。".into());
     }
     let state = app.state::<AppState>();
+    let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     let mut imported_count = 0u32;
     let mut updated_count = 0u32;

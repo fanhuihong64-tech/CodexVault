@@ -424,12 +424,13 @@ dependencies = [
 
 [[package]]
 name = "codex-vault"
-version = "2.1.0"
+version = "2.5.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "chrono",
  "hmac",
+ "memchr",
  "once_cell",
  "rand 0.8.8",
  "regex",
@@ -444,6 +445,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tokio",
+ "toml",
  "url",
  "uuid",
  "windows-sys 0.59.0",

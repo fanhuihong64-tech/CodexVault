@@ -319,7 +319,6 @@ pub async fn switch(
             base_json.as_ref(),
         );
         if let Err(err) = codex_home::atomic_write_codex_file(&auth_path, &content) {
-            rollback_auth(&auth_path, current_raw.as_deref());
             return Err(format!("写入 Codex auth.json 失败：{err}"));
         }
         emit_stage(

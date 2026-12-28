@@ -1,4 +1,4 @@
-export type PageKey = 'overview' | 'fusion' | 'accounts' | 'network' | 'diagnostics' | 'settings';
+export type PageKey = 'overview' | 'codex' | 'fusion' | 'accounts' | 'network' | 'diagnostics' | 'settings';
 
 export interface QuotaWindow {
   kind: string;
@@ -346,7 +346,13 @@ export interface NetworkProbe {
   detail: string;
   advice: string;
   target: string;
-  proxy: { configured: boolean; url?: string; source?: string; listening: boolean; owner?: { name: string; pid?: number } };
+  proxy: {
+    configured: boolean;
+    url?: string;
+    source?: string;
+    listening: boolean;
+    owner?: { name: string; pid?: number };
+  };
   dns: { ok: boolean; addresses?: string[]; error?: string };
   viaProxy: ProbeCheck;
   direct: ProbeCheck;
@@ -668,4 +674,27 @@ export interface ApiResult<T> {
   ok: boolean;
   data?: T;
   error?: string;
+}
+export interface Inventory {
+  cli?: string;
+  storage?: string;
+  config: CodexConfigProfile;
+  models: { slug: string; context?: number; inputs: string[]; reasoning: string[]; search: boolean }[];
+  modelUpdated?: string;
+  features: string[];
+  plugins: string[];
+  skills: string[];
+  databases: string[];
+  requests: string[];
+  notifications: string[];
+}
+
+export interface LiveReport {
+  checkedAt: string;
+  models: { id: string; reasoning: string[]; inputs: string[]; default: boolean }[];
+  limits: { name: string; windows: { label: string; remaining: number; reset?: string }[] }[];
+  features: string[];
+  profiles: string[];
+  resets?: number;
+  unavailable: string[];
 }

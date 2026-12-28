@@ -121,60 +121,66 @@ fn is_main_executable_path(file_path: &str) -> bool {
     base == "chatgpt.exe" || base == "codex.exe"
 }
 
-fn parse_csv_fields(line: &str) -> Vec<String> {
-    let mut fields = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            if in_quotes && chars.peek() == Some(&'"') {
-                current.push('"');
-                chars.next();
-            } else {
-                in_quotes = !in_quotes;
-            }
-        } else if c == ',' && !in_quotes {
-            fields.push(std::mem::take(&mut current));
-        } else {
-            current.push(c);
-        }
-    }
-    fields.push(current);
-    fields
-}
-
+/// Native process snapshots avoid launching tasklist.exe on every heartbeat
+/// and do not depend on the current console language or code page.
 #[cfg(windows)]
 fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
-    let out = hidden_command("tasklist")
-        .args(["/FO", "CSV", "/NH"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err("系统未能列出进程，已暂停操作。".into());
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut list = Vec::new();
-    for line in stdout.lines() {
-        let fields = parse_csv_fields(line.trim());
-        if fields.len() < 2 {
-            continue;
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    // SAFETY: the handle is owned exclusively here and closed after enumeration.
+    // ToolHelp requires a zeroed struct with its size initialized before use.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err("无法读取进程列表。".into());
         }
-        let name = fields[0].trim().to_string();
-        let pid: u32 = match fields[1].trim().parse() {
-            Ok(p) => p,
-            Err(_) => continue,
-        };
-        if pid > 0 {
-            list.push((name, pid));
+        let mut row: PROCESSENTRY32W = std::mem::zeroed();
+        row.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut rows = Vec::new();
+        let mut found = Process32FirstW(snapshot, &mut row);
+        while found != 0 {
+            if row.th32ProcessID != 0 {
+                let len = row
+                    .szExeFile
+                    .iter()
+                    .position(|ch| *ch == 0)
+                    .unwrap_or(row.szExeFile.len());
+                rows.push((
+                    String::from_utf16_lossy(&row.szExeFile[..len]),
+                    row.th32ProcessID,
+                ));
+            }
+            found = Process32NextW(snapshot, &mut row);
         }
+        let err = GetLastError();
+        CloseHandle(snapshot);
+        if err != ERROR_NO_MORE_FILES {
+            return Err("进程列表不完整，已暂停操作。".into());
+        }
+        Ok(rows)
     }
-    Ok(list)
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn process_snapshot_contains_test_process() {
+    assert!(tasklist_processes()
+        .unwrap()
+        .iter()
+        .any(|(_, pid)| *pid == std::process::id()));
 }
 
 #[cfg(not(windows))]
 fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
-    let out = hidden_command("ps").args(["-axo", "pid=,comm="]).output().map_err(|e| e.to_string())?;
+    let out = hidden_command("ps")
+        .args(["-axo", "pid=,comm="])
+        .output()
+        .map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err("系统未能列出进程，已暂停操作。".into());
     }
@@ -265,7 +271,10 @@ struct WindowsProcessInfo {
     path: Option<String>,
 }
 
-fn resolve_windows_process_tree(names: &[String], processes: &[DetectedProcess]) -> HashMap<u32, WindowsProcessInfo> {
+fn resolve_windows_process_tree(
+    names: &[String],
+    processes: &[DetectedProcess],
+) -> HashMap<u32, WindowsProcessInfo> {
     let mut map: HashMap<u32, WindowsProcessInfo> = HashMap::new();
     let safe_names: Vec<String> = names
         .iter()
@@ -283,7 +292,10 @@ fn resolve_windows_process_tree(names: &[String], processes: &[DetectedProcess])
         if pids.is_empty() {
             return map;
         }
-        pids.iter().map(|p| format!("ProcessId={}", p)).collect::<Vec<_>>().join(" OR ")
+        pids.iter()
+            .map(|p| format!("ProcessId={}", p))
+            .collect::<Vec<_>>()
+            .join(" OR ")
     };
     let script = format!(
         "Get-CimInstance Win32_Process -Filter \"{}\" | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath | ConvertTo-Json -Compress",
@@ -371,7 +383,11 @@ pub fn close_codex_processes(processes: &[DetectedProcess]) -> ProcessCloseResul
             paths,
         };
     }
-    let mut names: Vec<String> = processes.iter().map(|p| p.name.clone()).filter(|n| !n.is_empty()).collect();
+    let mut names: Vec<String> = processes
+        .iter()
+        .map(|p| p.name.clone())
+        .filter(|n| !n.is_empty())
+        .collect();
     names.sort();
     names.dedup();
     let tree = resolve_windows_process_tree(&names, processes);
@@ -383,7 +399,11 @@ pub fn close_codex_processes(processes: &[DetectedProcess]) -> ProcessCloseResul
         for info in tree.values() {
             if !known_pids.contains(&info.parent_pid) || info.parent_pid == info.pid {
                 roots.push(DetectedProcess {
-                    name: if info.name.is_empty() { "Codex.exe".into() } else { info.name.clone() },
+                    name: if info.name.is_empty() {
+                        "Codex.exe".into()
+                    } else {
+                        info.name.clone()
+                    },
                     pid: info.pid,
                     path: info.path.clone(),
                     role: classify_process_name(&info.name).to_string(),
@@ -393,7 +413,9 @@ pub fn close_codex_processes(processes: &[DetectedProcess]) -> ProcessCloseResul
     }
     if roots.is_empty() {
         for p in processes {
-            if p.pid > 0 && (p.path.is_none() || is_main_executable_path(p.path.as_deref().unwrap_or(""))) {
+            if p.pid > 0
+                && (p.path.is_none() || is_main_executable_path(p.path.as_deref().unwrap_or("")))
+            {
                 roots.push(p.clone());
             }
         }
@@ -409,7 +431,12 @@ pub fn close_codex_processes(processes: &[DetectedProcess]) -> ProcessCloseResul
             unique_paths.insert(path.clone(), main_executable_score(path));
         }
         let args: Vec<String> = if root.pid > 0 {
-            vec!["/PID".into(), root.pid.to_string(), "/T".into(), "/F".into()]
+            vec![
+                "/PID".into(),
+                root.pid.to_string(),
+                "/T".into(),
+                "/F".into(),
+            ]
         } else {
             vec!["/IM".into(), root.name.clone(), "/T".into(), "/F".into()]
         };
@@ -422,7 +449,9 @@ pub fn close_codex_processes(processes: &[DetectedProcess]) -> ProcessCloseResul
         {
             let _ = args;
             if root.pid > 0 {
-                let _ = hidden_command("kill").args(["-9", &root.pid.to_string()]).output();
+                let _ = hidden_command("kill")
+                    .args(["-9", &root.pid.to_string()])
+                    .output();
                 closed += 1;
             }
         }
@@ -453,7 +482,11 @@ pub fn close_codex_processes(processes: &[DetectedProcess]) -> ProcessCloseResul
     if failed == 0 && closed == 0 {
         closed = 1;
     }
-    ProcessCloseResult { closed, failed, paths }
+    ProcessCloseResult {
+        closed,
+        failed,
+        paths,
+    }
 }
 
 pub fn is_pid_alive(pid: u32) -> bool {
@@ -462,15 +495,7 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        let out = match hidden_command("tasklist")
-            .args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"])
-            .output()
-        {
-            Ok(o) => o,
-            Err(_) => return false,
-        };
-        let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-        !text.trim().is_empty() && !text.contains("no tasks") && !text.contains("没有运行的任务")
+        tasklist_processes().is_ok_and(|rows| rows.iter().any(|(_, id)| *id == pid))
     }
     #[cfg(not(windows))]
     {
@@ -494,7 +519,12 @@ fn wait_for_running(timeout_ms: u64) -> bool {
     false
 }
 
-fn spawn_detached(exe: &str, args: &[String], env: Option<&BTreeMap<String, String>>, raw_args: Option<&str>) -> Result<(), String> {
+fn spawn_detached(
+    exe: &str,
+    args: &[String],
+    env: Option<&BTreeMap<String, String>>,
+    raw_args: Option<&str>,
+) -> Result<(), String> {
     let mut cmd = Command::new(exe);
     if let Some(raw) = raw_args {
         #[cfg(windows)]
@@ -517,12 +547,17 @@ fn spawn_detached(exe: &str, args: &[String], env: Option<&BTreeMap<String, Stri
         cmd.env_clear();
         cmd.envs(merged);
     }
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let lower = exe.to_lowercase();
-        let flags = if lower.ends_with(".exe") && !lower.ends_with("cmd.exe") && !lower.ends_with("explorer.exe") {
+        let flags = if lower.ends_with(".exe")
+            && !lower.ends_with("cmd.exe")
+            && !lower.ends_with("explorer.exe")
+        {
             DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
         } else {
             CREATE_NO_WINDOW
@@ -556,7 +591,9 @@ fn path_exists(path: &str) -> bool {
 fn main_exe_from_preferred(preferred: Option<&str>) -> Option<String> {
     let preferred = preferred?;
     let lower = preferred.replace('/', "\\").to_lowercase();
-    if lower.contains("\\resources\\") && (lower.ends_with("codex.exe") || lower.ends_with("codex-core-command-runner.exe")) {
+    if lower.contains("\\resources\\")
+        && (lower.ends_with("codex.exe") || lower.ends_with("codex-core-command-runner.exe"))
+    {
         let p = Path::new(preferred);
         let app_dir = p.parent()?.parent()?;
         for name in ["ChatGPT.exe", "Codex.exe"] {
@@ -589,16 +626,50 @@ fn windows_launch_candidates(preferred: Option<&str>) -> Vec<String> {
     let program_files_x86 = env_value("ProgramFiles(x86)");
     if !local.is_empty() {
         let l = PathBuf::from(&local);
-        push(Some(l.join("Programs").join("ChatGPT").join("ChatGPT.exe").to_string_lossy().to_string()));
-        push(Some(l.join("Programs").join("Codex").join("Codex.exe").to_string_lossy().to_string()));
-        push(Some(l.join("Codex").join("Codex.exe").to_string_lossy().to_string()));
-        push(Some(l.join("Microsoft").join("WindowsApps").join("Codex.exe").to_string_lossy().to_string()));
+        push(Some(
+            l.join("Programs")
+                .join("ChatGPT")
+                .join("ChatGPT.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        push(Some(
+            l.join("Programs")
+                .join("Codex")
+                .join("Codex.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        push(Some(
+            l.join("Codex")
+                .join("Codex.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
+        push(Some(
+            l.join("Microsoft")
+                .join("WindowsApps")
+                .join("Codex.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
         let alias_root = l.join("Microsoft").join("WindowsApps");
-        push(Some(alias_root.join("chatgpt-desktop.exe").to_string_lossy().to_string()));
+        push(Some(
+            alias_root
+                .join("chatgpt-desktop.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
         for dir in list_directory_safe(&alias_root) {
             let low = dir.to_lowercase();
             if low.starts_with("openai.codex_") && !low.contains("primaryruntime") {
-                push(Some(alias_root.join(dir).join("chatgpt-desktop.exe").to_string_lossy().to_string()));
+                push(Some(
+                    alias_root
+                        .join(dir)
+                        .join("chatgpt-desktop.exe")
+                        .to_string_lossy()
+                        .to_string(),
+                ));
             }
         }
         push(Some(
@@ -610,24 +681,57 @@ fn windows_launch_candidates(preferred: Option<&str>) -> Vec<String> {
         ));
     }
     if !program_files.is_empty() {
-        push(Some(PathBuf::from(&program_files).join("Codex").join("Codex.exe").to_string_lossy().to_string()));
+        push(Some(
+            PathBuf::from(&program_files)
+                .join("Codex")
+                .join("Codex.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
     }
     if !program_files_x86.is_empty() {
-        push(Some(PathBuf::from(&program_files_x86).join("Codex").join("Codex.exe").to_string_lossy().to_string()));
+        push(Some(
+            PathBuf::from(&program_files_x86)
+                .join("Codex")
+                .join("Codex.exe")
+                .to_string_lossy()
+                .to_string(),
+        ));
     }
     let root = Path::new("C:\\Program Files\\WindowsApps");
     for dir in list_directory_safe(root) {
         let low = dir.to_lowercase();
         if low.starts_with("openai.codex_") && !low.contains("primaryruntime") {
-            push(Some(root.join(&dir).join("app").join("ChatGPT.exe").to_string_lossy().to_string()));
-            push(Some(root.join(&dir).join("app").join("Codex.exe").to_string_lossy().to_string()));
+            push(Some(
+                root.join(&dir)
+                    .join("app")
+                    .join("ChatGPT.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            ));
+            push(Some(
+                root.join(&dir)
+                    .join("app")
+                    .join("Codex.exe")
+                    .to_string_lossy()
+                    .to_string(),
+            ));
         }
     }
     for key in ["APPDATA", "ProgramData"] {
         let val = env_value(key);
         if !val.is_empty() {
-            let dir = PathBuf::from(val).join("Microsoft").join("Windows").join("Start Menu").join("Programs");
-            for shortcut in ["Codex.lnk", "OpenAI Codex.lnk", "ChatGPT.lnk", "OpenAI ChatGPT.lnk"] {
+            let dir = PathBuf::from(val)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            for shortcut in [
+                "Codex.lnk",
+                "OpenAI Codex.lnk",
+                "ChatGPT.lnk",
+                "OpenAI ChatGPT.lnk",
+            ] {
                 push(Some(dir.join(shortcut).to_string_lossy().to_string()));
             }
         }
@@ -649,7 +753,8 @@ fn resolve_windows_codex_app_id() -> Option<String> {
     if parts.len() == 2
         && parts.iter().all(|p| {
             !p.is_empty()
-                && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+                && p.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
         })
     {
         Some(app_id)
@@ -658,12 +763,24 @@ fn resolve_windows_codex_app_id() -> Option<String> {
     }
 }
 
-fn launch_windows(preferred: Option<&str>, child_env: Option<&BTreeMap<String, String>>) -> ProcessLaunchResult {
+fn launch_windows(
+    preferred: Option<&str>,
+    child_env: Option<&BTreeMap<String, String>>,
+) -> ProcessLaunchResult {
     let discovered = windows_launch_candidates(preferred);
     let mut last_error: Option<String> = None;
     let mut candidates: Vec<String> = if child_env.is_some() {
-        let mut ordered: Vec<String> = discovered.iter().filter(|c| is_app_execution_alias(c)).cloned().collect();
-        ordered.extend(discovered.iter().filter(|c| !is_app_execution_alias(c)).cloned());
+        let mut ordered: Vec<String> = discovered
+            .iter()
+            .filter(|c| is_app_execution_alias(c))
+            .cloned()
+            .collect();
+        ordered.extend(
+            discovered
+                .iter()
+                .filter(|c| !is_app_execution_alias(c))
+                .cloned(),
+        );
         ordered
     } else {
         discovered.clone()
@@ -672,9 +789,14 @@ fn launch_windows(preferred: Option<&str>, child_env: Option<&BTreeMap<String, S
         candidates = discovered;
     }
     let prefer_packaged = child_env.is_none()
-        && candidates.iter().any(|c| is_packaged_app_exe(c) || is_app_execution_alias(c));
+        && candidates
+            .iter()
+            .any(|c| is_packaged_app_exe(c) || is_app_execution_alias(c));
     if prefer_packaged {
-        if let Some(shortcut) = candidates.iter().find(|c| c.to_lowercase().ends_with(".lnk") && path_exists(c)) {
+        if let Some(shortcut) = candidates
+            .iter()
+            .find(|c| c.to_lowercase().ends_with(".lnk") && path_exists(c))
+        {
             let raw = format!("/d /c start \"\" \"{}\"", shortcut);
             match spawn_detached("cmd.exe", &[], None, Some(&raw)) {
                 Ok(()) => {
@@ -750,7 +872,10 @@ fn launch_windows(preferred: Option<&str>, child_env: Option<&BTreeMap<String, S
     }
     let timeout_only = last_error.as_deref() == Some("Codex 启动超时");
     if last_error.is_none() || timeout_only {
-        if let Some(shortcut) = candidates.iter().find(|c| c.to_lowercase().ends_with(".lnk") && path_exists(c)) {
+        if let Some(shortcut) = candidates
+            .iter()
+            .find(|c| c.to_lowercase().ends_with(".lnk") && path_exists(c))
+        {
             let raw = format!("/d /c start \"\" \"{}\"", shortcut);
             match spawn_detached("cmd.exe", &[], child_env, Some(&raw)) {
                 Ok(()) => {
@@ -800,7 +925,10 @@ fn launch_windows(preferred: Option<&str>, child_env: Option<&BTreeMap<String, S
     }
 }
 
-pub fn launch_codex_app(preferred_path: Option<&str>, child_env: Option<&BTreeMap<String, String>>) -> ProcessLaunchResult {
+pub fn launch_codex_app(
+    preferred_path: Option<&str>,
+    child_env: Option<&BTreeMap<String, String>>,
+) -> ProcessLaunchResult {
     #[cfg(windows)]
     {
         return launch_windows(preferred_path, child_env);
