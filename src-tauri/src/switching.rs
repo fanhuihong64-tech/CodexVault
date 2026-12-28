@@ -133,7 +133,12 @@ pub async fn switch(
             }
         }
         let secret = store.decrypt_secret(&target)?;
-        if secret.access_token.as_deref().map(|s| s.trim().is_empty()).unwrap_or(true) {
+        if secret
+            .access_token
+            .as_deref()
+            .map(|s| s.trim().is_empty())
+            .unwrap_or(true)
+        {
             return Err("目标账户缺少访问令牌，请重新登录。".into());
         }
         if crate::jwt::token_expiry_ms(secret.access_token.as_deref())
@@ -166,7 +171,14 @@ pub async fn switch(
     let result: Result<SwitchResult, String> = async {
         // ---- capture: keep the current local login encrypted before replacing it ----
         current = "capture";
-        emit_stage(app, &mut stages, &context, "capture", "running", Some("读取当前 Codex 登录".into()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            "capture",
+            "running",
+            Some("读取当前 Codex 登录".into()),
+        );
         // Local safety snapshot of the whole vault before any credential changes.
         let _ = crate::backup::write_local_snapshot(&state);
         let auth_path = codex_home::resolve_shared_auth_path();
@@ -201,8 +213,10 @@ pub async fn switch(
                                     next.name = meta.name.or(next.name);
                                     next.account_id = meta.account_id.or(next.account_id);
                                     next.user_id = meta.user_id.or(next.user_id);
-                                    next.token_expires_at = meta.token_expires_at.or(next.token_expires_at);
-                                    next.last_refreshed_at = parsed.last_refresh.or(next.last_refreshed_at);
+                                    next.token_expires_at =
+                                        meta.token_expires_at.or(next.token_expires_at);
+                                    next.last_refreshed_at =
+                                        parsed.last_refresh.or(next.last_refreshed_at);
                                     if store.save_account(next).is_ok() {
                                         backup = "vault";
                                     }
@@ -253,7 +267,14 @@ pub async fn switch(
 
         // ---- checkpoint: read-only snapshot of the latest local task ----
         current = "checkpoint";
-        emit_stage(app, &mut stages, &context, "checkpoint", "running", Some("读取活动会话".into()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            "checkpoint",
+            "running",
+            Some("读取活动会话".into()),
+        );
         let codex_home_dir = codex_home::resolve_shared_codex_home();
         let history_before = codex_home::inspect_history(&codex_home_dir);
         let task = codex_home::read_task_checkpoint(
@@ -272,12 +293,23 @@ pub async fn switch(
             &context,
             "checkpoint",
             "done",
-            Some(format!("任务「{}」· {} 个会话文件", task_title, task.session_files + task.archived_files)),
+            Some(format!(
+                "任务「{}」· {} 个会话文件",
+                task_title,
+                task.session_files + task.archived_files
+            )),
         );
 
         // ---- close: stop Codex so the new login is picked up on relaunch ----
         current = "close";
-        emit_stage(app, &mut stages, &context, "close", "running", Some("检查 Codex 进程".into()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            "close",
+            "running",
+            Some("检查 Codex 进程".into()),
+        );
         let detection = process::detect_codex_processes();
         let was_running = detection.running;
         let mut closed = 0u32;
@@ -286,17 +318,41 @@ pub async fn switch(
             let result = process::close_codex_processes(&detection.processes);
             closed = result.closed;
             if result.failed > 0 || process::detect_codex_processes().running {
-                return Err(format!("Codex 仍有 {} 个进程未能关闭，请手动退出后重试。", result.failed.max(1)));
+                return Err(format!(
+                    "Codex 仍有 {} 个进程未能关闭，请手动退出后重试。",
+                    result.failed.max(1)
+                ));
             }
             preferred_path = result.paths.first().cloned();
-            emit_stage(app, &mut stages, &context, "close", "done", Some(format!("已关闭 {closed} 个进程")));
+            emit_stage(
+                app,
+                &mut stages,
+                &context,
+                "close",
+                "done",
+                Some(format!("已关闭 {closed} 个进程")),
+            );
         } else {
-            emit_stage(app, &mut stages, &context, "close", "skipped", Some("Codex 未运行".into()));
+            emit_stage(
+                app,
+                &mut stages,
+                &context,
+                "close",
+                "skipped",
+                Some("Codex 未运行".into()),
+            );
         }
 
         // ---- write: atomically replace only auth.json ----
         current = "write";
-        emit_stage(app, &mut stages, &context, "write", "running", Some("写入 auth.json".into()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            "write",
+            "running",
+            Some("写入 auth.json".into()),
+        );
         let (latest, latest_secret) = {
             let store = state.store.lock().unwrap();
             let latest = store
@@ -332,7 +388,14 @@ pub async fn switch(
 
         // ---- verify: read back the identity before committing the switch ----
         current = "verify";
-        emit_stage(app, &mut stages, &context, "verify", "running", Some("回读并校验身份".into()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            "verify",
+            "running",
+            Some("回读并校验身份".into()),
+        );
         let written_ok = fs::read_to_string(&auth_path)
             .ok()
             .and_then(|raw| credential::parse_auth_json(&raw).ok())
@@ -348,7 +411,12 @@ pub async fn switch(
 
         // ---- commit: active account + resume point are persisted atomically ----
         let to_name = service::display_name(&latest);
-        let prompt = codex_home::build_resume_prompt(&task_title, task.cwd.as_deref(), from_name.as_deref(), &to_name);
+        let prompt = codex_home::build_resume_prompt(
+            &task_title,
+            task.cwd.as_deref(),
+            from_name.as_deref(),
+            &to_name,
+        );
         let resume = ResumePoint {
             id: util::new_uuid(),
             created_at: now.clone(),
@@ -364,7 +432,14 @@ pub async fn switch(
             let mut store = state.store.lock().unwrap();
             store.commit_switch(&latest.id, resume.clone())?;
         }
-        emit_stage(app, &mut stages, &context, "verify", "done", Some("身份匹配 · 已写入保险库".into()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            "verify",
+            "done",
+            Some("身份匹配 · 已写入保险库".into()),
+        );
 
         // ---- resume: persist the continuation point (already stored above) ----
         current = "resume";
@@ -383,7 +458,14 @@ pub async fn switch(
         let mut relaunched = false;
         let mut launched_path: Option<String> = None;
         if was_running {
-            emit_stage(app, &mut stages, &context, "relaunch", "running", Some("重新打开 Codex".into()));
+            emit_stage(
+                app,
+                &mut stages,
+                &context,
+                "relaunch",
+                "running",
+                Some("重新打开 Codex".into()),
+            );
             let proxy = netutil::detect_system_proxy();
             let (env, applied) = service::child_env_for_proxy(proxy.as_ref());
             let launch = process::launch_codex_app(
@@ -393,14 +475,35 @@ pub async fn switch(
             if launch.launched {
                 relaunched = true;
                 launched_path = launch.path;
-                emit_stage(app, &mut stages, &context, "relaunch", "done", Some("已重新打开 Codex".into()));
+                emit_stage(
+                    app,
+                    &mut stages,
+                    &context,
+                    "relaunch",
+                    "done",
+                    Some("已重新打开 Codex".into()),
+                );
                 tokio::time::sleep(std::time::Duration::from_millis(700)).await;
             } else {
                 launch_error = launch.error;
-                emit_stage(app, &mut stages, &context, "relaunch", "failed", launch_error.clone());
+                emit_stage(
+                    app,
+                    &mut stages,
+                    &context,
+                    "relaunch",
+                    "failed",
+                    launch_error.clone(),
+                );
             }
         } else {
-            emit_stage(app, &mut stages, &context, "relaunch", "skipped", Some("Codex 未运行".into()));
+            emit_stage(
+                app,
+                &mut stages,
+                &context,
+                "relaunch",
+                "skipped",
+                Some("Codex 未运行".into()),
+            );
         }
 
         // ---- final snapshot and safety checks ----
@@ -420,21 +523,44 @@ pub async fn switch(
             SwitchCheck {
                 id: "credential".into(),
                 label: "目标凭证有效".into(),
-                status: if latest.status == "ok" { "pass".into() } else { "warn".into() },
-                detail: if latest.status == "ok" { "额度与账号校验通过".into() } else { "凭证可用，额度刷新未完成".into() },
+                status: if latest.status == "ok" {
+                    "pass".into()
+                } else {
+                    "warn".into()
+                },
+                detail: if latest.status == "ok" {
+                    "额度与账号校验通过".into()
+                } else {
+                    "凭证可用，额度刷新未完成".into()
+                },
             },
             SwitchCheck {
                 id: "auth-identity".into(),
                 label: "本机登录身份匹配".into(),
-                status: if runtime.auth_matches_active { "pass".into() } else { "warn".into() },
-                detail: runtime.active_account_name.clone().unwrap_or_else(|| to_name.clone()),
+                status: if runtime.auth_matches_active {
+                    "pass".into()
+                } else {
+                    "warn".into()
+                },
+                detail: runtime
+                    .active_account_name
+                    .clone()
+                    .unwrap_or_else(|| to_name.clone()),
             },
             SwitchCheck {
                 id: "token".into(),
                 label: "访问令牌可用".into(),
-                status: if runtime.token_usable { "pass".into() } else { "warn".into() },
+                status: if runtime.token_usable {
+                    "pass".into()
+                } else {
+                    "warn".into()
+                },
                 detail: if runtime.token_usable {
-                    if runtime.refresh_token_present { "可自动续期".into() } else { "无刷新令牌".into() }
+                    if runtime.refresh_token_present {
+                        "可自动续期".into()
+                    } else {
+                        "无刷新令牌".into()
+                    }
                 } else {
                     "令牌可能已过期".into()
                 },
@@ -442,7 +568,11 @@ pub async fn switch(
             SwitchCheck {
                 id: "backup".into(),
                 label: "原登录凭证已备份".into(),
-                status: if backup == "none" { "skip".into() } else { "pass".into() },
+                status: if backup == "none" {
+                    "skip".into()
+                } else {
+                    "pass".into()
+                },
                 detail: match backup {
                     "vault" => "已存回对应隔离空间".into(),
                     "encrypted-file" => "已写入 backups 加密备份".into(),
@@ -452,17 +582,29 @@ pub async fn switch(
             SwitchCheck {
                 id: "history".into(),
                 label: "聊天记录与项目完整".into(),
-                status: if history_unchanged { "pass".into() } else { "warn".into() },
+                status: if history_unchanged {
+                    "pass".into()
+                } else {
+                    "warn".into()
+                },
                 detail: format!(
                     "{} 个会话文件{}",
                     history_after.summary.session_files + history_after.summary.archived_files,
-                    if history_unchanged { " · 未改动" } else { " · 有外部写入" }
+                    if history_unchanged {
+                        " · 未改动"
+                    } else {
+                        " · 有外部写入"
+                    }
                 ),
             },
             SwitchCheck {
                 id: "config".into(),
                 label: "config.toml 未改动".into(),
-                status: if history_after.summary.config_present { "pass".into() } else { "skip".into() },
+                status: if history_after.summary.config_present {
+                    "pass".into()
+                } else {
+                    "skip".into()
+                },
                 detail: "仅替换 auth.json".into(),
             },
             SwitchCheck {
@@ -490,7 +632,11 @@ pub async fn switch(
                 id: "runtime".into(),
                 label: "Codex 运行状态".into(),
                 status: if was_running {
-                    if relaunched { "pass".into() } else { "warn".into() }
+                    if relaunched {
+                        "pass".into()
+                    } else {
+                        "warn".into()
+                    }
                 } else if runtime.codex_process_running {
                     "warn".into()
                 } else {
@@ -519,7 +665,8 @@ pub async fn switch(
             backup: backup.to_string(),
             history: SwitchHistoryResult {
                 summary: history_after.summary.clone(),
-                preserved_count: history_after.summary.session_files + history_after.summary.archived_files,
+                preserved_count: history_after.summary.session_files
+                    + history_after.summary.archived_files,
                 history_unchanged,
             },
             stages: stages.clone(),
@@ -542,7 +689,14 @@ pub async fn switch(
     .await;
 
     if let Err(err) = &result {
-        emit_stage(app, &mut stages, &context, current, "failed", Some(err.clone()));
+        emit_stage(
+            app,
+            &mut stages,
+            &context,
+            current,
+            "failed",
+            Some(err.clone()),
+        );
     }
     result
 }

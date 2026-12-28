@@ -210,7 +210,7 @@ mod tests {
                 "7890".to_string()
             ]
         );
-        assert_eq!(parse_command_line("").is_none(), true);
+        assert!(parse_command_line("").is_none());
         assert_eq!(parse_command_line("flclash.exe"), Some(("flclash.exe".to_string(), vec![])));
     }
 

@@ -931,7 +931,7 @@ pub fn launch_codex_app(
 ) -> ProcessLaunchResult {
     #[cfg(windows)]
     {
-        return launch_windows(preferred_path, child_env);
+        launch_windows(preferred_path, child_env)
     }
     #[cfg(target_os = "macos")]
     {

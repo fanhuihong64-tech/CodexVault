@@ -152,13 +152,11 @@ fn collect_files(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u128)>) {
 fn newest_desktop_logs(limit: usize) -> Vec<PathBuf> {
     let mut files: Vec<(PathBuf, u128)> = Vec::new();
     for source in log_sources() {
-        if source.key != "sqlite" && source.available {
-            collect_files(Path::new(&source.path), 0, &mut files);
-        } else if source.key == "sqlite" && source.available {
+        if source.available {
             collect_files(Path::new(&source.path), 0, &mut files);
         }
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|entry| std::cmp::Reverse(entry.1));
     files.dedup_by(|a, b| a.0 == b.0);
     files.into_iter().take(limit).map(|(p, _)| p).collect()
 }
@@ -325,7 +323,6 @@ fn merge_error(map: &mut HashMap<String, CodexErrorEntry>, at: &str, level: &str
         detail: if sample.is_empty() { None } else { Some(sample.clone()) },
         samples: Some(Vec::new()),
         target: target.clone(),
-        ..Default::default()
     });
     entry.occurrences = Some(entry.occurrences.unwrap_or(0) + 1);
     let newer = entry.last_at.as_deref().map(|v| at >= v).unwrap_or(true);

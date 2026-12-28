@@ -405,7 +405,7 @@ pub fn parse_account_check(raw: &Value, account_id: Option<&str>, checked_at: &s
             for ord in ordering {
                 if let Some(ord_id) = ord.as_str() {
                     let low = ord_id.to_lowercase();
-                    if let Some(e) = entries.iter().find(|e| workspace_ids(e).iter().any(|id| *id == low)) {
+                    if let Some(e) = entries.iter().find(|e| workspace_ids(e).contains(&low)) {
                         found = Some(e);
                         break;
                     }
@@ -599,9 +599,7 @@ pub fn parse_account_check(raw: &Value, account_id: Option<&str>, checked_at: &s
         || (will_renew == Some(false) && (paid || has_active_subscription == Some(true)))
     {
         state = "canceling";
-    } else if has_active_subscription == Some(true) {
-        state = if expires_past && will_renew != Some(true) { "inactive" } else { "active" };
-    } else if paid {
+    } else if has_active_subscription == Some(true) || paid {
         state = if expires_past && will_renew != Some(true) { "inactive" } else { "active" };
     } else if plan_type.as_deref() == Some("free") {
         state = "inactive";

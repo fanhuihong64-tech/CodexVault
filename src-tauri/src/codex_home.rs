@@ -200,9 +200,8 @@ pub fn atomic_write_codex_file(file_path: &Path, content: &str) -> std::io::Resu
     fs::write(&tmp, content.as_bytes())?;
     // On Windows rename replaces the destination atomically. Never unlink
     // the existing login if replacement fails (for example a sharing violation).
-    fs::rename(&tmp, file_path).map_err(|err| {
+    fs::rename(&tmp, file_path).inspect_err(|_err| {
         let _ = fs::remove_file(&tmp);
-        err
     })
 }
 

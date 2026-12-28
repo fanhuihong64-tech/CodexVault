@@ -245,12 +245,12 @@ pub fn normalize_login_secret(raw: &Value) -> Option<LoginSecret> {
         login.totp_secret = Some(v.to_string());
     }
     if let Some(n) = obj.get("totpDigits").and_then(|v| v.as_f64()) {
-        if n.is_finite() && n >= 6.0 && n <= 8.0 {
+        if n.is_finite() && (6.0..=8.0).contains(&n) {
             login.totp_digits = Some(n.round() as u32);
         }
     }
     if let Some(n) = obj.get("totpPeriod").and_then(|v| v.as_f64()) {
-        if n.is_finite() && n >= 15.0 && n <= 120.0 {
+        if n.is_finite() && (15.0..=120.0).contains(&n) {
             login.totp_period = Some(n.round() as u32);
         }
     }

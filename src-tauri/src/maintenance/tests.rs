@@ -1,0 +1,102 @@
+use super::{
+    quota_guard::{low_windows, pick_backup},
+    schedule::effective_interval,
+    Maintenance,
+};
+use crate::model::QuotaSnapshot;
+use crate::model::QuotaWindow;
+use crate::model::Settings;
+use crate::model::StoredAccount;
+
+fn account(id: &str, remaining: f64) -> StoredAccount {
+    StoredAccount {
+        id: id.into(),
+        auth_mode: "oauth".into(),
+        status: "ok".into(),
+        quota: Some(QuotaSnapshot {
+            primary: Some(QuotaWindow {
+                kind: "primary".into(),
+                label: "5h".into(),
+                used_percent: 100.0 - remaining,
+                remaining_percent: remaining,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn switching_and_updates_are_mutually_exclusive() {
+    let state = Maintenance::new();
+    let a = state.operation().unwrap();
+    let b = state.operation().unwrap();
+    assert!(state.begin_switch().is_err());
+    drop(a);
+    assert!(state.begin_switch().is_err());
+    drop(b);
+    let guard = state.begin_switch().unwrap();
+    assert!(state.operation().is_err());
+    assert!(state.begin_switch().is_err());
+    drop(guard);
+    assert!(state.operation().is_ok());
+}
+
+#[test]
+fn backup_picker_skips_low_exhausted_relogin_and_api_accounts() {
+    let mut relogin = account("relogin", 90.0);
+    relogin.status = "reauth".into();
+    let mut exhausted = account("exhausted", 0.0);
+    exhausted.quota.as_mut().unwrap().limit_reached = true;
+    let api = StoredAccount {
+        id: "api".into(),
+        auth_mode: "api_key".into(),
+        status: "ok".into(),
+        ..Default::default()
+    };
+    let accounts = vec![
+        account("active", 10.0),
+        account("mid", 40.0),
+        account("best", 80.0),
+        relogin,
+        exhausted,
+        api,
+    ];
+    assert_eq!(pick_backup(&accounts, "active", 15.0).unwrap().id, "best");
+    assert!(pick_backup(&accounts, "active", 85.0).is_none());
+}
+
+#[test]
+fn low_windows_cover_threshold_and_limit_reached() {
+    let mut target = account("a", 20.0);
+    assert!(low_windows(&target, 15.0).is_empty());
+    target
+        .quota
+        .as_mut()
+        .unwrap()
+        .primary
+        .as_mut()
+        .unwrap()
+        .remaining_percent = 12.0;
+    assert_eq!(low_windows(&target, 15.0).len(), 1);
+    target
+        .quota
+        .as_mut()
+        .unwrap()
+        .primary
+        .as_mut()
+        .unwrap()
+        .limit_reached = Some(true);
+    assert_eq!(low_windows(&target, 15.0).len(), 1);
+}
+
+#[test]
+fn the_fast_lane_only_applies_when_live_refresh_is_enabled() {
+    let mut settings = Settings::default();
+    assert_eq!(settings.live_refresh_secs, 60);
+    assert_eq!(effective_interval(&settings, true), 60);
+    assert_eq!(effective_interval(&settings, false), 300);
+    settings.live_refresh_secs = 0;
+    assert_eq!(effective_interval(&settings, true), 300);
+}

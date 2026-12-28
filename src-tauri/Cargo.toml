@@ -6,7 +6,7 @@ authors = ["Zaaaki"]
 license = "MIT"
 repository = "https://github.com/fanhuihong64-tech/CodexVault"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.97"
 
 [lib]
 name = "codex_vault_lib"

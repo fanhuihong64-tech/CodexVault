@@ -74,7 +74,7 @@ pub fn parse_windows_proxy_server(raw: Option<&str>) -> Option<String> {
 
 pub fn parse_windows_proxy_override(raw: Option<&str>) -> Vec<String> {
     raw.unwrap_or("")
-        .split(|c| c == ';' || c == ',')
+        .split([';', ','])
         .map(|s| s.trim())
         .filter(|s| !s.is_empty() && s.to_lowercase() != "<local>")
         .map(|s| s.to_string())

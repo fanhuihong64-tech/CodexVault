@@ -226,7 +226,7 @@ pub fn plan_display_name(plan: Option<&str>) -> String {
         "team_usage_based" => "Team".into(),
         "unknown" => "未知套餐".into(),
         _ => key
-            .split(|c| c == '_' || c == '-')
+            .split(['_', '-'])
             .filter(|p| !p.is_empty())
             .map(|p| {
                 let mut chars = p.chars();

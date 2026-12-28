@@ -28,7 +28,11 @@ pub fn resolve_codex_locations() -> Vec<(String, String)> {
     let mut add_file = |file_path: PathBuf, origin: &str| {
         let absolute = absolute_path(&file_path);
         let text = absolute.to_string_lossy().to_string();
-        let key = if case_insensitive { text.to_lowercase() } else { text.clone() };
+        let key = if case_insensitive {
+            text.to_lowercase()
+        } else {
+            text.clone()
+        };
         if seen.insert(key) {
             locations.push((text, origin.to_string()));
         }
@@ -40,26 +44,57 @@ pub fn resolve_codex_locations() -> Vec<(String, String)> {
             add_file(PathBuf::from(trimmed).join("auth.json"), "CODEX_HOME");
         }
     }
-    add_file(home.join(".codex").join("auth.json"), "用户目录 · Codex CLI");
-    add_file(home.join(".config").join("codex").join("auth.json"), "XDG 配置目录");
+    add_file(
+        home.join(".codex").join("auth.json"),
+        "用户目录 · Codex CLI",
+    );
+    add_file(
+        home.join(".config").join("codex").join("auth.json"),
+        "XDG 配置目录",
+    );
 
     if cfg!(windows) {
         if let Ok(appdata) = std::env::var("APPDATA") {
             if !appdata.trim().is_empty() {
-                add_file(PathBuf::from(&appdata).join("Codex").join("auth.json"), "Codex 桌面应用");
-                add_file(PathBuf::from(&appdata).join("OpenAI").join("Codex").join("auth.json"), "Codex 桌面应用");
+                add_file(
+                    PathBuf::from(&appdata).join("Codex").join("auth.json"),
+                    "Codex 桌面应用",
+                );
+                add_file(
+                    PathBuf::from(&appdata)
+                        .join("OpenAI")
+                        .join("Codex")
+                        .join("auth.json"),
+                    "Codex 桌面应用",
+                );
             }
         }
     } else if cfg!(target_os = "macos") {
-        add_file(home.join("Library").join("Application Support").join("Codex").join("auth.json"), "Codex 桌面应用");
-        add_file(home.join("Library").join("Application Support").join("OpenAI").join("Codex").join("auth.json"), "Codex 桌面应用");
+        add_file(
+            home.join("Library")
+                .join("Application Support")
+                .join("Codex")
+                .join("auth.json"),
+            "Codex 桌面应用",
+        );
+        add_file(
+            home.join("Library")
+                .join("Application Support")
+                .join("OpenAI")
+                .join("Codex")
+                .join("auth.json"),
+            "Codex 桌面应用",
+        );
         locations.push(("钥匙串 · Codex Auth".into(), "macOS 钥匙串".into()));
     }
     locations
 }
 
 pub fn codex_scan_paths() -> Vec<String> {
-    resolve_codex_locations().into_iter().map(|(p, _)| p).collect()
+    resolve_codex_locations()
+        .into_iter()
+        .map(|(p, _)| p)
+        .collect()
 }
 
 #[derive(Default)]
@@ -78,25 +113,23 @@ impl LocalScanner {
 
     fn build_candidate(
         &mut self,
-        raw: &str,
-        id: &str,
-        path: &str,
-        origin: &str,
-        modified_at: Option<&str>,
+        payload: CandidatePayload,
         size_bytes: Option<u64>,
         existing: &[StoredAccount],
     ) -> LocalCandidate {
+        let id =
+            sha256_hex(format!("{}|{}", payload.path, payload.raw).as_bytes())[..24].to_owned();
         let mut candidate = LocalCandidate {
-            id: id.to_string(),
-            path: path.to_string(),
-            origin: origin.to_string(),
-            modified_at: modified_at.map(|s| s.to_string()),
+            id: id.clone(),
+            path: payload.path.clone(),
+            origin: payload.origin.clone(),
+            modified_at: payload.modified_at.clone(),
             size_bytes,
             auth_mode: "oauth".into(),
             status: "invalid".into(),
             ..Default::default()
         };
-        let parsed = match parse_auth_json(raw) {
+        let parsed = match parse_auth_json(&payload.raw) {
             Ok(p) => p,
             Err(err) => {
                 candidate.error = Some(err);
@@ -104,10 +137,16 @@ impl LocalScanner {
             }
         };
         let info = describe_payload(&parsed.payload, &parsed.auth_mode);
-        let matched: Option<&StoredAccount> = existing.iter().find(|a| crate::login::matches_identity(a, &info));
+        let matched: Option<&StoredAccount> = existing
+            .iter()
+            .find(|a| crate::login::matches_identity(a, &info));
 
         candidate.auth_mode = parsed.auth_mode.clone();
-        candidate.status = if matched.is_some() { "update".into() } else { "new".into() };
+        candidate.status = if matched.is_some() {
+            "update".into()
+        } else {
+            "new".into()
+        };
         candidate.email = info.email.clone();
         candidate.name = info.name.clone();
         candidate.account_id = info.account_id.clone();
@@ -115,15 +154,7 @@ impl LocalScanner {
         candidate.token_expires_at = info.token_expires_at.clone();
         candidate.existing_account_id = matched.map(|a| a.id.clone());
 
-        self.pending.insert(
-            id.to_string(),
-            CandidatePayload {
-                path: path.to_string(),
-                origin: origin.to_string(),
-                raw: raw.to_string(),
-                modified_at: modified_at.map(|s| s.to_string()),
-            },
-        );
+        self.pending.insert(id, payload);
         candidate
     }
 
@@ -201,13 +232,13 @@ impl LocalScanner {
                 readable: Some(true),
                 note: None,
             });
-            let id = sha256_hex(format!("{}|{}", path, raw).as_bytes())[..24].to_string();
             let candidate = self.build_candidate(
-                &raw,
-                &id,
-                &path,
-                &origin,
-                modified_at.as_deref(),
+                CandidatePayload {
+                    path,
+                    origin,
+                    raw,
+                    modified_at,
+                },
                 Some(meta.len()),
                 existing,
             );
