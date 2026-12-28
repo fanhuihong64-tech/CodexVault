@@ -57,6 +57,26 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         now,
     );
     if due.is_empty() {
+        if settings.auto_switch_on_low_quota
+            && (settings.refresh_interval_min > 0 || settings.live_refresh_secs > 0)
+        {
+            let check = {
+                let mut mon = state.maintenance.monitor.lock().unwrap();
+                let check = now - mon.last_guard_check >= 30_000;
+                if check {
+                    mon.last_guard_check = now;
+                }
+                check
+            };
+            if check {
+                if let Some(outcome) = enforce_quota_guard(app, state)
+                    .await
+                    .filter(|o| o.switched || o.reason == "failed")
+                {
+                    let _ = app.emit(EVENT_AUTO_SWITCH, &outcome);
+                }
+            }
+        }
         emit_monitor(app, state, false);
         return;
     }
@@ -94,6 +114,7 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
     maybe_notify_low_quota(app, state);
     let _ = app.emit(EVENT_SNAPSHOT, &snapshot);
     if any_ran {
+        state.maintenance.monitor.lock().unwrap().last_guard_check = now;
         if let Some(outcome) = enforce_quota_guard(app, state).await {
             let _ = app.emit(EVENT_AUTO_SWITCH, &outcome);
         }

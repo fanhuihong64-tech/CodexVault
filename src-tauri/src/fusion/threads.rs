@@ -79,7 +79,7 @@ pub(super) fn read_threads(codex_home: &Path, limit: u32) -> (bool, Vec<ThreadRo
         "0"
     };
     let sql = format!(
-        "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {} AS updated_ms FROM threads ORDER BY updated_ms DESC LIMIT ?1",
+        "SELECT {}, {}, {}, {}, {}, {}, {}, {}, {}, {} AS updated_ms, {}, {} FROM threads ORDER BY updated_ms DESC, id ASC LIMIT ?1",
         pick("id"),
         pick("title"),
         pick("name"),
@@ -92,7 +92,6 @@ pub(super) fn read_threads(codex_home: &Path, limit: u32) -> (bool, Vec<ThreadRo
         updated,
         pick("archived"),
         pick("source"),
-        pick("cli_version"),
     );
     let Ok(mut stmt) = conn.prepare(&sql) else {
         return (true, Vec::new());

@@ -8,9 +8,15 @@ const server = await createServer({
   server: { port: 0, strictPort: false, open: false },
 });
 await server.listen();
-const browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', headless: true });
+const browser = await chromium.launch({
+  channel: process.env.BROWSER_CHANNEL || 'msedge',
+  headless: true,
+});
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, reducedMotion: 'reduce' });
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 820 },
+    reducedMotion: 'reduce',
+  });
   const errors = [];
   page.on('pageerror', (err) => {
     console.error(err);
@@ -45,6 +51,18 @@ try {
   await page.goto(server.resolvedUrls.local[0]);
   await page.locator('.plot').waitFor();
   await shot('overview');
+  const animations = () =>
+    page.evaluate(() =>
+      document
+        .getAnimations()
+        .filter((a) => a.playState === 'running')
+        .map((a) => a.animationName),
+    );
+  assert.deepEqual(await animations(), []);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  for (const effect of ['swell', 'drift', 'signal']) assert.ok((await animations()).includes(effect), effect);
+  await shot('motion');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await click('7 天');
   await page.locator('.plot').waitFor();
   await click('切换深色');
@@ -79,6 +97,27 @@ try {
   await click('完成');
   await nav('用量分析');
   await shot('analytics');
+  assert.equal(await page.locator('.sparkline').count(), 5);
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.ok((await animations()).includes('roll-digit'));
+  for (const metric of ['input', 'output', 'reasoning', 'cached', 'total']) {
+    const target = page.locator('.metric-grid [data-metric=' + metric + ']');
+    await target.click();
+    assert.equal(await target.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.locator('.metric-series').getAttribute('data-metric'), metric);
+  }
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.locator('.metric-grid button[data-metric=cached]').click();
+  await page.getByLabel('统计账户').selectOption('a3');
+  await page.getByRole('button', { name: '1 小时', exact: true }).click();
+  await page.locator('.plot[aria-valuemax="60"]').waitFor();
+  assert.equal(await page.locator('.metric-series').getAttribute('data-metric'), 'cached');
+  assert.equal(await page.locator('.plot').getAttribute('aria-valuemax'), '60');
+  await shot('account-usage');
+  await click('切换深色');
+  await shot('metrics-dark');
+  await click('切换浅色');
+  await click('清除筛选');
   await click('30 天');
   await click('最近会话');
   await shot('sessions');
@@ -92,6 +131,9 @@ try {
   await shot('live');
   await nav('网络');
   await shot('network');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  assert.equal((await animations()).filter((name) => name === 'transmit').length, 3);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await click('修复并重启');
   await click('取消');
   await nav('诊断');
@@ -108,6 +150,17 @@ try {
   for (const [i, label] of ['总览', '账户库', '用量分析', 'Codex', '网络', '诊断', '设置'].entries()) {
     await nav(label);
     await shot('compact-' + i);
+    if (label === '用量分析') {
+      const clearance = await page
+        .locator('.metric-grid button[data-metric=cached]')
+        .first()
+        .evaluate(
+          (el) =>
+            el.querySelector('strong').getBoundingClientRect().top -
+            el.querySelector('small').getBoundingClientRect().bottom,
+        );
+      assert.ok(clearance > 0, 'Cache percentage overlaps value');
+    }
   }
   await nav('总览');
   await page.keyboard.press('Control+b');

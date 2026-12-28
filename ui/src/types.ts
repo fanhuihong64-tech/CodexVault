@@ -80,6 +80,7 @@ export interface Settings {
   lowQuotaNotify: boolean;
   lowQuotaThreshold: number;
   autoSwitchOnLowQuota: boolean;
+  reopenThreadAfterSwitch?: boolean;
   autoSwitchThreshold: number;
   liveRefreshSecs: number;
   autoRenewTokens: boolean;
@@ -379,6 +380,10 @@ export interface NetworkHealthSnapshot {
     windowMinutes: number;
     total: number;
     okRate: number;
+    latencyP50Ms?: number;
+    latencyP95Ms?: number;
+    latencySamples?: number;
+    consecutiveFailures?: number;
     byCause: Record<string, number>;
     buckets: NetworkHistoryBucket[];
     latest?: unknown;
@@ -573,6 +578,8 @@ export interface CodexConfigProfile {
 }
 
 export interface FusionSources {
+  estimatedFiles?: number;
+  lastHourTokens?: number;
   threadsDb: boolean;
   rolloutFiles: number;
   usageEvents: number;

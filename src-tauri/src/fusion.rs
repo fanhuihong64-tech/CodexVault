@@ -23,7 +23,24 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tauri::Manager;
 
-const MAX_ROLLOUT_FILES: usize = 24;
+pub(crate) fn recent_activity() -> bool {
+    let home = crate::codex_home::resolve_shared_codex_home();
+    let now = crate::util::now_ms();
+    cache::newest_rollout_files(&home, 8)
+        .into_iter()
+        .any(|(path, mtime, _)| {
+            if !path.starts_with(home.join("sessions")) || now - mtime > 15 * 60_000 {
+                return false;
+            }
+            parser::read_tail(&path, 512 * 1024)
+                .map(|(tail, truncated)| {
+                    crate::continuation::turn_active(&tail, truncated, now - mtime)
+                })
+                .unwrap_or(true)
+        })
+}
+
+const MAX_ROLLOUT_FILES: usize = 64;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct RolloutSummary {
@@ -36,6 +53,8 @@ struct RolloutSummary {
     source: Option<String>,
     updated_at_ms: i64,
     truncated: bool,
+    #[serde(default)]
+    estimated: bool,
     usage: Vec<UsageEvent>,
     rates: Vec<RateSample>,
 }
@@ -83,23 +102,41 @@ struct ThreadRow {
 }
 
 struct Owners<'a> {
-    accounts: HashMap<String, &'a StoredAccount>,
+    accounts: HashMap<String, Option<&'a StoredAccount>>,
+    members: HashMap<(String, String), Option<&'a StoredAccount>>,
     users: HashMap<String, &'a StoredAccount>,
 }
 impl<'a> Owners<'a> {
     fn new(accounts: &'a [StoredAccount]) -> Self {
-        let account_by_codex: HashMap<String, &StoredAccount> = accounts
-            .iter()
-            .filter_map(|a| a.account_id.as_ref().map(|id| (id.to_lowercase(), a)))
-            .collect();
-        let account_by_user: HashMap<String, &StoredAccount> = accounts
-            .iter()
-            .filter_map(|a| a.user_id.as_ref().map(|id| (id.to_lowercase(), a)))
-            .collect();
-
+        // A shared workspace can have multiple local profiles. Never pick one by insertion order.
+        let mut unique = HashMap::new();
+        let mut users = HashMap::new();
+        let mut members = HashMap::new();
+        for account in accounts {
+            if let (Some(id), Some(uid)) = (&account.account_id, &account.user_id) {
+                members
+                    .entry((id.to_lowercase(), uid.to_lowercase()))
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(account));
+            }
+            for (map, key) in [
+                (&mut unique, &account.account_id),
+                (&mut users, &account.user_id),
+            ] {
+                if let Some(key) = key.as_deref().filter(|s| !s.trim().is_empty()) {
+                    map.entry(key.to_lowercase())
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(account));
+                }
+            }
+        }
         Self {
-            accounts: account_by_codex,
-            users: account_by_user,
+            accounts: unique,
+            members,
+            users: users
+                .into_iter()
+                .filter_map(|(k, v)| Some((k, v?)))
+                .collect(),
         }
     }
     fn resolve(
@@ -107,9 +144,19 @@ impl<'a> Owners<'a> {
         account_id: Option<&str>,
         user_id: Option<&str>,
     ) -> Option<&'a StoredAccount> {
-        account_id
-            .and_then(|id| self.accounts.get(&id.to_lowercase()).copied())
-            .or_else(|| user_id.and_then(|id| self.users.get(&id.to_lowercase()).copied()))
+        // Explicit workspace identity takes precedence. A user can have multiple workspaces.
+        if let Some(id) = account_id {
+            let key = id.to_lowercase();
+            return match self.accounts.get(&key)? {
+                Some(owner) => Some(*owner),
+                None => self
+                    .members
+                    .get(&(key, user_id?.to_lowercase()))
+                    .copied()
+                    .flatten(),
+            };
+        }
+        self.users.get(&user_id?.to_lowercase()).copied()
     }
 }
 #[derive(Clone, Copy)]
@@ -118,6 +165,7 @@ struct Window {
     start: i64,
     bucket_ms: i64,
     count: usize,
+    allow_thread_estimates: bool,
 }
 impl Window {
     fn new(range_hours: u32, now: i64) -> Self {
@@ -127,6 +175,7 @@ impl Window {
             now,
             bucket_ms,
             count,
+            allow_thread_estimates: range_hours > 1,
         }
     }
     fn contains(self, at: i64) -> bool {
@@ -138,6 +187,7 @@ impl Window {
 }
 fn bucket_plan(range_hours: u32) -> (i64, usize) {
     match range_hours {
+        1 => (60_000, 60),
         0..=26 => (3_600_000, 24),
         27..=200 => (6 * 3_600_000, 28),
         _ => (24 * 3_600_000, 30),
@@ -164,11 +214,20 @@ pub async fn fusion_sync_quota(app: tauri::AppHandle) -> Result<FusionQuotaSync,
 }
 
 #[tauri::command]
-pub async fn fusion_overview(app: tauri::AppHandle, range_hours: Option<u32>) -> FusionOverview {
+pub async fn fusion_overview(
+    app: tauri::AppHandle,
+    range_hours: Option<u32>,
+    account_id: Option<String>,
+) -> FusionOverview {
     let hours = range_hours.unwrap_or(24);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        overview(&state, hours)
+        overview::scoped(
+            &state,
+            hours,
+            &crate::codex_home::resolve_shared_codex_home(),
+            account_id.as_deref(),
+        )
     })
     .await
     .unwrap_or_default()

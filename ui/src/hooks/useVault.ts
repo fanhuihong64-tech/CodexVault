@@ -135,6 +135,8 @@ export function useVault() {
           );
           void loadNetwork();
           void loadDiagnostics();
+        } else if (outcome.reason === 'failed') {
+          notify('error', '自动切换未完成', outcome.detail);
         } else if (outcome.reason === 'no-backup') {
           notify('info', '额度偏低且没有备用账户', outcome.detail);
         }
@@ -162,7 +164,7 @@ export function useVault() {
     if (!snapshot) return;
     update();
     document.addEventListener('visibilitychange', update);
-    const timer = setInterval(update, 60000);
+    const timer = setInterval(update, page === 'network' ? 30000 : 60000);
     return () => {
       document.removeEventListener('visibilitychange', update);
       clearInterval(timer);
@@ -430,19 +432,16 @@ export function useVault() {
     if (result.refreshError) notify('info', '额度刷新未完成', result.refreshError);
   };
 
-  const resumeAction = async (point: ResumePoint, action: 'resume' | 'dismiss') => {
+  const resumeAction = async (point: ResumePoint, action: 'resume' | 'dismiss' | 'open') => {
     try {
+      if (action === 'resume') {
+        // Leave the checkpoint available if the clipboard is unavailable.
+        await navigator.clipboard.writeText(point.prompt);
+      }
       const result = await tauri.resumeAction(point.id, action);
       setSnapshot(result.snapshot);
-      if (action === 'resume') {
-        const prompt = result.prompt || point.prompt;
-        try {
-          await navigator.clipboard.writeText(prompt);
-          notify('success', '续接指令已复制', '粘贴到 Codex 即可继续。');
-        } catch {
-          notify('info', '续接指令已生成', prompt.slice(0, 80));
-        }
-      }
+      if (action === 'resume') notify('success', '续接指令已复制', '粘贴到 Codex 后确认执行。');
+      if (action === 'open') notify('info', '已请求打开原会话', '若账户无权访问，可复制续接指令。');
     } catch (err) {
       notify('error', '操作失败', errorMessage(err));
     }

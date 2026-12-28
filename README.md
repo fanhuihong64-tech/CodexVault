@@ -1,17 +1,25 @@
 <img src="resources/logo.svg" alt="" width="64">
 
-# CodexVault 2.5.0
+# CodexVault 2.5.1
 
 Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看当前账户、各时间窗口的剩余额度、下次重置时间和最近的 Token 用量。
 
 ![浅色总览，演示数据](docs/screenshots/overview.png)
 
-[深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [Codex 实时查询](docs/screenshots/live.png)
+[深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [单账户用量](docs/screenshots/account-usage.png) · [深色指标卡](docs/screenshots/metrics-dark.png) · [网络监测](docs/screenshots/network.png) · [Codex 实时查询](docs/screenshots/live.png)
+
+## 2.5.1 更新
+
+- 在「用量分析」选择账户或点击分布列表的账户名，可以按 1 小时、24 小时、7 天、30 天查看消耗。点击总量、输入、输出、推理或缓存命中卡片切换主图。各张小图独立缩放，悬停数字查看完整数值。缓存计入输入，推理计入输出。
+- 前台用量页在本地日志变化时更新，约每 5 秒检查一次，另有 30 秒定时刷新。总览、状态灯和网络连线遵循系统的动态效果设置。连线表示相邻节点的最近检测结果，不能用于衡量流量。
+- 「网络」前台每 30 秒刷新一次，可查看最近 60 分钟的中位延迟、P95 和连续失败次数。HTTP 429 或 5xx 会单独提示上游异常。自动修复有重启冷却时间，检测到任务活动时会推迟重启 Codex。
+- 在「设置 → 额度」按需开启「低额度时自动切换」和「切换后尝试打开原会话」。两项默认关闭。启用自动刷新后，低额度或需要重新登录时会检查备用账户、本机身份和任务状态。近期会话日志只能辅助判断是否空闲，长时间无日志或在其他客户端运行的任务仍可能受重启影响。
+- 仅在切换后重新启动了 Codex 且本机登录匹配时，才会尝试通过桌面链接打开会话。跨账户访问取决于 Codex 和工作区权限。需要时可以从总览打开会话或复制续接指令，程序不会自动发送消息。
 
 ## 安装与升级
 
 1. 已经在使用 CodexVault 时，先从旧版导出加密备份，另存备份文件和口令。右键系统托盘图标并选择「退出 CodexVault」。关闭窗口可能只会隐藏到托盘。
-2. 运行 `CodexVault-Tauri-Setup-2.5.0-x64.exe` 安装到当前 Windows 用户，或直接运行 `CodexVault-Tauri-Portable-2.5.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
+2. 运行 `CodexVault-Tauri-Setup-2.5.1-x64.exe` 安装到当前 Windows 用户，或直接运行 `CodexVault-Tauri-Portable-2.5.1-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
 3. 第一次使用时，选择「扫描本机登录」并核对要导入的账户。换机时在「设置 → 备份与恢复」导入 `.cvault` 文件。便携版只免去安装步骤，凭证仍留在 Windows 用户目录。
 4. 先在「账户库」检查登录状态和额度，再确认切换。切换可能关闭并重新启动 Codex，请提前保存正在进行的工作。
 
@@ -32,13 +40,14 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 
 - 账户库保存在 `%APPDATA%\CodexVault`，包含 `vault.json`、账户空间和 `backups` 目录。凭证使用 Windows DPAPI 保护。跨设备迁移请用口令加密备份，妥善保管口令。
 - CodexVault 优先使用 `CODEX_HOME`，默认使用 `%USERPROFILE%\.codex`。切换会改写共享目录的 `auth.json`，所有账户沿用同一份本地会话目录。若 Codex 使用系统密钥环或临时凭证存储，文件变更可能无法改变实际登录。请在 Codex 内核对身份。
-- 用量趋势来自本地会话采样。每次最多读取 24 个近期会话文件，每个文件尾部最多 2 MiB，并参考本地线程索引。数据可能缺失或跨账户，实际用量以服务端为准。
+- 用量来自最近 64 个本地会话文件，每个文件读取开头的会话信息和尾部最多 2 MiB，结合缓存与最近 400 个线程。按会话创建身份归属，无法区分的记录在全部账户中列为「未归属账户」。跨账户续接、日志截断和旧格式估算都可能产生偏差，实际用量以服务端为准。
+- 1 小时视图按分钟统计。其他周期若所有账户都缺少时段内的用量记录，可参考近期更新线程的累计值，页面标注「线程累计估算」。累计值可能包含更早的消耗。
 - 手动刷新、自动维护、联网探测和实时查询可能访问网络。网络修复可能调整当前用户的代理环境并重启 Codex。请先核对诊断结果。
 - 「Codex → 协议」根据已安装客户端的 CLI 生成可搜索的协议清单。能发现的方法取决于本机版本。进入「实时」并点击「查询当前登录」时，后端通过 [Codex App Server](https://developers.openai.com/codex/app-server/) 请求模型、额度、实验特性和权限配置。该入口仅执行这四项只读查询。缺少兼容的内置 CLI 时，仍可查看能读取到的本地配置。
 
 ## 开发与验证
 
-使用 Windows x64、Node.js 24、npm、Rust stable MSVC、Visual Studio C++ 生成工具、Windows SDK 和 WebView2。浏览器回归使用本机 Edge。开发桌面应用前请先退出其他 CodexVault 实例。
+使用 Windows x64、Node.js 24、npm、Rust 1.97+ MSVC、Visual Studio C++ 生成工具、Windows SDK 和 WebView2。浏览器回归使用本机 Edge。开发桌面应用前请先退出其他 CodexVault 实例。
 
 ~~~powershell
 npm ci
@@ -49,6 +58,7 @@ npm run ui:dev
 
 ~~~powershell
 npm test
+cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 npm run smoke
 npm run ui:build
 node scripts/check-production.mjs

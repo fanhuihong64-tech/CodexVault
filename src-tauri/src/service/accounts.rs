@@ -82,12 +82,29 @@ pub async fn resume_action(
     id: String,
     action: String,
 ) -> Result<ResumeActionResult, String> {
+    let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     let mut prompt = None;
     let mut rp = store.resume_point.clone();
     if let Some(point) = rp.as_mut() {
         if point.id != id {
             return Err("续接记录已失效。".into());
+        }
+        if action == "open" {
+            let snapshot = snapshot_from_store(&store);
+            if snapshot.active_account_id.as_deref() != Some(point.to_account_id.as_str())
+                || !snapshot
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|r| r.auth_matches_active)
+            {
+                return Err("请先核对本机登录与当前账户。".into());
+            }
+            crate::continuation::reopen(point)?;
+            return Ok(ResumeActionResult {
+                snapshot,
+                prompt: None,
+            });
         }
         if action == "dismiss" {
             point.status = "dismissed".into();

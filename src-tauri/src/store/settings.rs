@@ -17,6 +17,9 @@ impl VaultStore {
             "launchAtLogin" => settings.launch_at_login = boolean("开机启动设置无效。")?,
             "closeToTray" => settings.close_to_tray = boolean("托盘设置无效。")?,
             "lowQuotaNotify" => settings.low_quota_notify = boolean("额度提醒设置无效。")?,
+            "reopenThreadAfterSwitch" => {
+                settings.reopen_thread_after_switch = boolean("会话恢复设置无效。")?
+            }
             "autoSwitchOnLowQuota" => {
                 settings.auto_switch_on_low_quota = boolean("自动切换设置无效。")?
             }

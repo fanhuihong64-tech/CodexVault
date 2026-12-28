@@ -215,7 +215,7 @@ pub(super) fn summarize(
         if let Some(account) = owner {
             *by.sessions.entry(account.id.clone()).or_default() += 1;
         }
-        if usage_count == 0 {
+        if usage_count == 0 && window.allow_thread_estimates {
             totals.tokens = totals.tokens.saturating_add(thread.tokens_used);
             by.record(
                 owner.map_or("unknown", |a| a.id.as_str()),
@@ -330,5 +330,6 @@ mod tests {
         );
         assert_eq!(owners.resolve(None, Some("USER")).unwrap().id, "second");
         assert!(owners.resolve(Some("unknown"), None).is_none());
+        assert!(owners.resolve(Some("unknown"), Some("user")).is_none());
     }
 }

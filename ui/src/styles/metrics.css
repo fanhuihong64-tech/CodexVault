@@ -1,0 +1,174 @@
+[data-metric='total'] {
+  --tone: var(--accent);
+}
+[data-metric='input'] {
+  --tone: #237ccd;
+}
+[data-metric='output'] {
+  --tone: #098275;
+}
+[data-metric='reasoning'] {
+  --tone: #bc5197;
+}
+[data-metric='cached'] {
+  --tone: #b76717;
+}
+[data-theme='dark'] [data-metric='input'] {
+  --tone: #79bcff;
+}
+[data-theme='dark'] [data-metric='output'] {
+  --tone: #4ed6bb;
+}
+[data-theme='dark'] [data-metric='reasoning'] {
+  --tone: #ff9ad2;
+}
+[data-theme='dark'] [data-metric='cached'] {
+  --tone: #ffbf74;
+}
+.metric-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: clamp(7px, 1vw, 14px);
+}
+.metric-grid button {
+  display: block;
+  position: relative;
+  min-width: 0;
+  padding: 12px clamp(10px, 1.1vw, 17px) 30px;
+  overflow: hidden;
+  text-align: left;
+  border-radius: 15px;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--tone) 6%, var(--panel)),
+    color-mix(in srgb, var(--tone) 2%, var(--panel))
+  );
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tone) 11%, transparent);
+  color: var(--ink);
+}
+.metric-grid button[aria-pressed='true'] {
+  color: var(--tone);
+  background: linear-gradient(
+    125deg,
+    color-mix(in srgb, var(--tone) 14%, var(--panel)),
+    color-mix(in srgb, var(--tone) 4%, var(--panel))
+  );
+  box-shadow:
+    inset 0 0 0 1.5px color-mix(in srgb, var(--tone) 64%, transparent),
+    0 4px 12px color-mix(in srgb, var(--tone) 10%, transparent);
+}
+.metric-grid button:hover:not(:active) {
+  transform: translateY(-2px);
+  box-shadow:
+    inset 0 0 0 1.5px var(--tone),
+    0 6px 16px color-mix(in srgb, var(--tone) 13%, transparent);
+}
+.metric-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  height: 19px;
+  font-size: 12px;
+  font-weight: 550;
+}
+.metric-label svg {
+  color: var(--tone);
+  flex: none;
+}
+.metric-label small {
+  margin-left: auto;
+  color: var(--tone);
+  font-size: 11px;
+  font-weight: 680;
+  padding: 1px 5px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--tone) 12%, transparent);
+}
+.metric-grid strong {
+  display: block;
+  margin-top: 5px;
+  overflow: hidden;
+  font-size: clamp(24px, 2.35vw, 34px);
+  letter-spacing: -0.055em;
+  line-height: 1.15;
+  font-weight: 710;
+}
+.metric-grid strong.long-value {
+  font-size: clamp(16px, 1.7vw, 24px);
+}
+.metric-grid strong.extra-long {
+  font-size: 14px;
+}
+.metric-grid strong span {
+  display: inline-block;
+}
+.metric-grid strong .unit {
+  margin-left: 3px;
+  color: var(--tone);
+  font-size: 0.57em;
+  letter-spacing: 0;
+  font-weight: 650;
+}
+.sparkline {
+  position: absolute;
+  color: var(--tone);
+  width: 100%;
+  height: 26px;
+  left: 0;
+  bottom: 0;
+  opacity: 0.72;
+}
+.metric-grid :is(button[aria-pressed='true'], button:hover) .sparkline {
+  opacity: 1;
+}
+.metric-series .plot {
+  color: var(--tone);
+  --plot-start: color-mix(in srgb, var(--tone) 68%, var(--blue));
+}
+.metric-series[data-metric='total'] .plot {
+  --plot-start: var(--blue);
+}
+@keyframes roll-digit {
+  from {
+    transform: translateY(72%);
+    opacity: 0.15;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .metric-grid strong span:not(.unit) {
+    animation: roll-digit 0.38s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+  .sparkline {
+    transition: opacity 0.2s;
+  }
+  .metric-series .plot {
+    transition: color 0.26s;
+  }
+  .metric-series .plot svg > path:not([stroke-dasharray]) {
+    transition: d 0.32s ease;
+  }
+  .metric-series .plot .latest {
+    transition: top 0.32s ease;
+  }
+}
+@media (max-width: 1100px) {
+  .metric-label {
+    font-size: 11px;
+    gap: 3px;
+  }
+  .metric-label small {
+    font-size: 10px;
+    padding: 1px 3px;
+  }
+  .metric-grid button {
+    padding: 10px 9px 26px;
+  }
+  .sparkline {
+    height: 23px;
+  }
+}

@@ -1,0 +1,125 @@
+/* Ambient movement stays independent of React and the data refresh interval. */
+@keyframes swell {
+  from {
+    transform: translate(-2%, -3%) rotate(-2deg);
+  }
+  to {
+    transform: translate(4%, 5%) rotate(3deg);
+  }
+}
+@keyframes drift {
+  from {
+    transform: translate(-3%, 2%) rotate(2deg);
+  }
+  to {
+    transform: translate(2%, -6%) rotate(-4deg);
+  }
+}
+@keyframes travel {
+  from {
+    stroke-dashoffset: 0;
+    opacity: 0;
+  }
+  36%,
+  72% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+@keyframes shimmer {
+  from {
+    opacity: 0.25;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-5px);
+  }
+}
+@keyframes signal {
+  0% {
+    transform: scale(0.8);
+    opacity: 0.48;
+  }
+  80%,
+  100% {
+    transform: scale(2.35);
+    opacity: 0;
+  }
+}
+@keyframes transmit {
+  to {
+    background-position: calc(100% + 24px) center;
+  }
+}
+.tide {
+  opacity: 0.66;
+}
+.comet {
+  opacity: 0;
+}
+.dot.on {
+  position: relative;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .silk,
+  .tide {
+    transform-origin: center;
+  }
+  .silk {
+    animation: swell 8s ease-in-out infinite alternate;
+  }
+  .tide {
+    animation: drift 6.5s ease-in-out infinite alternate;
+  }
+  .comet {
+    animation: travel 7.5s -3.8s linear infinite;
+  }
+  .tide .comet {
+    animation-delay: -5s;
+    animation-duration: 9s;
+  }
+  .glint {
+    animation: shimmer 3.2s ease-in-out infinite alternate;
+  }
+  .route .good + .good::after {
+    animation: transmit 3.6s linear infinite;
+  }
+  .route div:nth-child(3)::after {
+    animation-delay: -2.4s;
+  }
+  .route div:nth-child(4)::after {
+    animation-delay: -1.2s;
+  }
+  .dot.on::after,
+  .plot .latest::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 1px solid currentColor;
+    animation: signal 3s ease-out infinite;
+  }
+  .nav-glyph,
+  .brand img,
+  .feature .icon-btn svg {
+    transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.3, 1.55);
+  }
+  .nav-item:hover .nav-glyph {
+    transform: translateY(-1px) scale(1.1);
+  }
+  .brand:hover img {
+    transform: rotate(-7deg) scale(1.06);
+  }
+  .feature .icon-btn:hover svg {
+    transform: translate(2px, -2px);
+  }
+}
+:root[data-hidden] *,
+:root[data-hidden] *::before,
+:root[data-hidden] *::after {
+  animation-play-state: paused !important;
+}

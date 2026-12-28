@@ -30,6 +30,29 @@ pub(super) fn low_windows(account: &StoredAccount, threshold: f64) -> Vec<QuotaW
         .collect()
 }
 
+pub(crate) fn fresh_quota(account: &StoredAccount, now: i64) -> bool {
+    util::parse_iso_ms(account.last_synced_at.as_deref())
+        .is_some_and(|at| (0..=90_000).contains(&(now - at)))
+}
+
+pub(crate) fn auto_eligible(
+    current: &StoredAccount,
+    candidate: &StoredAccount,
+    settings: &crate::model::Settings,
+    now: i64,
+) -> bool {
+    let threshold = settings.auto_switch_threshold;
+    settings.auto_switch_on_low_quota
+        && current.auth_mode == "oauth"
+        && (account_needs_relogin(current)
+            || (current.status == "ok"
+                && fresh_quota(current, now)
+                && (current.quota.as_ref().is_some_and(|q| q.limit_reached)
+                    || !low_windows(current, threshold).is_empty())))
+        && fresh_quota(candidate, now)
+        && pick_backup(std::slice::from_ref(candidate), &current.id, threshold).is_some()
+}
+
 pub(super) fn pick_backup(
     accounts: &[StoredAccount],
     exclude_id: &str,
@@ -165,7 +188,36 @@ pub(super) async fn enforce_quota_guard(
         });
     };
     let to_name = service::display_name(&backup);
-    match switching::switch(app, &backup.id, "", Some(&active_id), "auto-quota").await {
+    if crate::continuation::busy() {
+        return Some(AutoSwitchOutcome {
+            reason: "busy".into(),
+            detail: Some("任务仍在进行，暂缓切换。".into()),
+            ..Default::default()
+        });
+    }
+    // A cached quota alone is insufficient for an unattended switch.
+    if !invalid && !fresh_quota(current, now) {
+        super::refresh_jobs::preflight(state, &active_id)
+            .await
+            .ok()?;
+    }
+    if !fresh_quota(&backup, now) {
+        super::refresh_jobs::preflight(state, &backup.id)
+            .await
+            .ok()?;
+    }
+    let checked = {
+        let store = state.store.lock().unwrap();
+        let candidate = store.get_account(&backup.id)?;
+        let source = store.get_account(&active_id)?;
+        if store.active_account_id.as_ref() != Some(&active_id)
+            || !auto_eligible(&source, &candidate, &store.settings, util::now_ms())
+        {
+            return None;
+        }
+        candidate.last_synced_at?
+    };
+    match switching::switch(app, &backup.id, &checked, Some(&active_id), "auto-quota").await {
         Ok(result) => {
             *state.maintenance.last_auto_switch.lock().unwrap() = Some(AutoSwitchMemory {
                 from_id: active_id.clone(),

@@ -57,6 +57,14 @@ pub(super) async fn http_probe(url: &str, proxy: Option<&str>, timeout_ms: u64) 
 }
 
 pub(super) async fn lookup(host: &str) -> ProbeDns {
+    tokio::time::timeout(Duration::from_secs(3), resolve(host))
+        .await
+        .unwrap_or_else(|_| ProbeDns {
+            error: Some("DNS 查询超时".into()),
+            ..Default::default()
+        })
+}
+async fn resolve(host: &str) -> ProbeDns {
     let (dns_ok, dns_addresses, dns_error) = match tokio::task::spawn_blocking({
         let host = host.to_owned();
         move || {

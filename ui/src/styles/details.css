@@ -99,7 +99,14 @@
 }
 .route svg {
   display: block;
-  margin: 0 auto 9px;
+  margin: 0 auto 10px;
+  width: 46px;
+  height: 46px;
+  padding: 11px;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: linear-gradient(145deg, var(--panel), color-mix(in srgb, currentColor 14%, var(--panel)));
+  box-shadow: 0 0 0 5px color-mix(in srgb, currentColor 5%, transparent);
 }
 .route strong {
   display: block;
@@ -107,13 +114,42 @@
 .route small {
   margin-top: 6px;
 }
-.route div + div::before {
+.route div + div::before,
+.route .good + .good::after {
   position: absolute;
   content: '';
-  top: 12px;
-  left: -35%;
-  width: 60%;
+  top: 22px;
+  left: calc(-50% + 17px);
+  width: calc(100% - 50px);
   border-top: 2px dotted var(--line);
+}
+.route .good + .good::before {
+  border: 0;
+  height: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, currentColor 38%, transparent),
+    transparent
+  );
+}
+.route .good + .good::after {
+  border: 0;
+  height: 4px;
+  top: 21px;
+  background: radial-gradient(ellipse closest-side, currentColor, transparent) -24px center / 24px 4px
+    no-repeat;
+}
+.net-bars {
+  padding: 9px 0;
+}
+.net-bars i {
+  background: linear-gradient(180deg, color-mix(in srgb, currentColor 70%, var(--panel)), currentColor);
+  color: var(--line);
+}
+.net-bars i:hover {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
 }
 .net-bars,
 .quota-history {
@@ -127,16 +163,18 @@
   border-radius: 3px;
   flex: 1;
   height: 100%;
+}
+.quota-history i {
   background: var(--line);
 }
 .net-bars .red {
-  background: var(--danger);
+  color: var(--danger);
 }
 .net-bars .yellow {
-  background: var(--warn);
+  color: var(--warn);
 }
 .net-bars .green {
-  background: var(--good);
+  color: var(--good);
 }
 .quota-history {
   margin: 14px 0;
@@ -722,4 +760,70 @@
 .candidate-card__text {
   grid-template-columns: minmax(0, 1fr);
   overflow-wrap: anywhere;
+}
+
+.usage-toolbar,
+.live-reading,
+.account-drill,
+.scope-select {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.usage-toolbar {
+  gap: 14px;
+}
+.scope-select {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0 10px;
+  color: var(--accent);
+  max-width: 48%;
+}
+.scope-select select {
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+  font: inherit;
+  font-weight: 550;
+  padding: 7px 3px;
+  min-width: 0;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.scope-select option {
+  background: var(--panel);
+}
+.live-reading svg {
+  color: var(--good);
+}
+.live-reading b {
+  color: var(--ink);
+}
+.network-readings {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin: 12px 0;
+}
+.network-readings div {
+  background: var(--sub);
+  padding: 10px clamp(9px, 1vw, 14px);
+  border-radius: 12px;
+  min-width: 0;
+}
+.network-readings strong {
+  display: block;
+  margin-top: 3px;
+  letter-spacing: -0.04em;
+  font-size: 16px;
+}
+.account-drill:hover,
+.account-drill svg {
+  color: var(--accent);
+}
+.account-drill svg {
+  flex: none;
 }

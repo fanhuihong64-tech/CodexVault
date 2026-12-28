@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { errorMessage } from '../lib';
-import { tauri } from '../api';
+import { tauri, subscribe } from '../api';
 import type { VaultSnapshot } from '../types';
 
 export function newest(previous: VaultSnapshot | null, next: VaultSnapshot) {
@@ -19,7 +19,23 @@ export function singleFlight<A, T>(read: (arg: A) => Promise<T>) {
   };
 }
 
-export const analytics = singleFlight(tauri.fusionOverview);
+const readUsage = singleFlight((key: string) => {
+  const [hours, accountId] = JSON.parse(key) as [number, string];
+  return tauri.fusionOverview(hours, accountId);
+});
+
+export function useUsage(hours: number, accountId: string, revision = 0) {
+  const resource = useResource(readUsage, JSON.stringify([hours, accountId]), revision, 30000);
+  const { reload } = resource;
+  useEffect(
+    () =>
+      subscribe('vault://usage', () => {
+        if (!document.hidden) reload();
+      }),
+    [reload],
+  );
+  return resource;
+}
 export const inventory = singleFlight(tauri.inventory);
 export const historyFor = singleFlight(tauri.quotaHistory);
 export const networkRead = singleFlight(tauri.networkProbe);

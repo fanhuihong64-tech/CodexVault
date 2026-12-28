@@ -23,7 +23,7 @@ impl FusionCache {
     /// Loads the persisted parse cache so a restart does not re-read every
     /// rollout file. Signatures are validated on the next scan.
     pub fn load(data_dir: &Path) -> Self {
-        let path = data_dir.join("logs").join("fusion-cache-v2.json");
+        let path = data_dir.join("logs").join("fusion-cache-v3.json");
         let mut cache = Self::default();
         if let Ok(text) = fs::read_to_string(&path) {
             if let Ok(entries) = serde_json::from_str::<HashMap<String, CachedRollout>>(&text) {
@@ -49,6 +49,7 @@ impl FusionCache {
                 if entry.summary.usage.len() > PERSIST_USAGE_EVENTS {
                     let keep = entry.summary.usage.len() - PERSIST_USAGE_EVENTS;
                     entry.summary.usage.drain(..keep);
+                    entry.summary.truncated = true;
                 }
                 if entry.summary.rates.len() > PERSIST_RATE_SAMPLES {
                     let keep = entry.summary.rates.len() - PERSIST_RATE_SAMPLES;
@@ -58,7 +59,7 @@ impl FusionCache {
             })
             .collect();
         if let Ok(text) = serde_json::to_string(&trimmed) {
-            let _ = util::atomic_write(&dir.join("fusion-cache-v2.json"), text.as_bytes());
+            let _ = util::atomic_write(&dir.join("fusion-cache-v3.json"), text.as_bytes());
         }
         self.dirty = false;
     }
@@ -79,7 +80,7 @@ fn mtime_ms(meta: &fs::Metadata) -> i64 {
         .unwrap_or(0)
 }
 
-fn newest_rollout_files(codex_home: &Path, limit: usize) -> Vec<(PathBuf, i64, u64)> {
+pub(super) fn newest_rollout_files(codex_home: &Path, limit: usize) -> Vec<(PathBuf, i64, u64)> {
     let mut files = Vec::new();
     let mut visited = 0usize;
     for root in [
@@ -142,7 +143,14 @@ pub(super) fn scan_rollouts(
                 continue;
             }
         }
-        let summary = parse_rollout(path, *mtime, *size);
+        let mut summary = parse_rollout(path, *mtime, *size);
+        if let Some(prev) = cache
+            .rollouts
+            .get(path)
+            .filter(|prev| prev.size < *size && summary.truncated)
+        {
+            preserve_events(&mut summary, &prev.summary);
+        }
         cache.rollouts.insert(
             path.clone(),
             CachedRollout {
@@ -157,7 +165,7 @@ pub(super) fn scan_rollouts(
     let keep: HashSet<&PathBuf> = files.iter().map(|(path, _, _)| path).collect();
     let before = cache.rollouts.len();
     // A fast quota pass only visits eight files; keep the wider analysis
-    // cache warm instead of evicting sixteen unchanged entries every tick.
+    // cache warm instead of evicting unchanged entries every tick.
     if max_files >= MAX_ROLLOUT_FILES || before > MAX_ROLLOUT_FILES * 2 {
         cache.rollouts.retain(|path, _| keep.contains(path));
     }
@@ -179,4 +187,55 @@ impl FusionCache {
     pub(super) fn len(&self) -> usize {
         self.rollouts.len()
     }
+}
+
+// Append-only logs can grow past the tail window during long tasks. Preserve
+// older observations but never mix identities or duplicate the overlap.
+fn preserve_events(next: &mut RolloutSummary, old: &RolloutSummary) {
+    if old.session_id.is_none()
+        || old.session_id != next.session_id
+        || old.account_id != next.account_id
+        || old.user_id != next.user_id
+    {
+        return;
+    }
+    if !next.usage.is_empty() && old.estimated != next.estimated {
+        return;
+    }
+    if next.usage.is_empty() {
+        next.estimated = old.estimated;
+    }
+    let cutoff = next.usage.first().map_or(i64::MAX, |e| e.at_ms);
+    let keep = super::parser::MAX_USAGE_EVENTS.saturating_sub(next.usage.len());
+    let end = old.usage.partition_point(|e| e.at_ms < cutoff);
+    next.usage.splice(
+        ..0,
+        old.usage[end.saturating_sub(keep)..end].iter().cloned(),
+    );
+}
+
+#[test]
+fn overlapping_rollout_tails_do_not_double_count_or_cross_accounts() {
+    let sample = |id: &str, times: &[i64]| RolloutSummary {
+        session_id: Some("thread".into()),
+        account_id: Some(id.into()),
+        usage: times
+            .iter()
+            .map(|&at_ms| super::UsageEvent {
+                at_ms,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let old = sample("a", &[1, 2, 3]);
+    let mut next = sample("a", &[3, 4]);
+    preserve_events(&mut next, &old);
+    assert_eq!(
+        next.usage.iter().map(|e| e.at_ms).collect::<Vec<_>>(),
+        [1, 2, 3, 4]
+    );
+    let mut other = sample("b", &[3, 4]);
+    preserve_events(&mut other, &old);
+    assert_eq!(other.usage.len(), 2);
 }

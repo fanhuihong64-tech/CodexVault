@@ -91,6 +91,7 @@ pub(super) async fn sample(app: &AppHandle, state: &AppState, now: i64) -> bool 
             .await
             .unwrap_or_default();
             vault_dirty |= !sync.updated.is_empty();
+            let _ = app.emit("vault://usage", ());
         }
         // Codex may rotate auth.json itself; keep the vault in lockstep.
         if crate::login::pull_local_rotation(state) {

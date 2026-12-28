@@ -96,7 +96,9 @@ export function App() {
               />
             )}
             {page === 'accounts' && <AccountsPage {...accounts} />}
-            {page === 'fusion' && <FusionPage revision={s.revision} />}
+            {page === 'fusion' && (
+              <FusionPage revision={s.revision} accounts={s.accounts} activeId={s.activeAccountId} />
+            )}
             {page === 'codex' && (
               <CodexPage key={s.activeAccountId} caps={v.capabilities} open={v.openCodex} />
             )}

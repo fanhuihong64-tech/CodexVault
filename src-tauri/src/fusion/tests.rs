@@ -410,3 +410,95 @@ fn fuses_rollout_quota_and_aggregates_usage() {
     assert!(overview.sources.threads_db);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scoped_usage_excludes_other_accounts_and_never_adds_cumulative_snapshots() {
+    let dir = temp_dir();
+    let state = test_state(&dir);
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let at = util::now_iso();
+    let snapshot = json!({"timestamp":at,"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"input_tokens":20,"output_tokens":3,"total_tokens":23},"total_token_usage":{"total_tokens":700}}}});
+    for (id, owner) in [("a", "codex-account-1"), ("b", "other")] {
+        let meta = json!({"timestamp":at,"type":"session_meta","payload":{"session_id":id,"creator_account_id":owner}});
+        let usage = json!({"timestamp":at,"type":"token_usage_record","payload":{"response_id":"r","usage":{"total_tokens":35}}});
+        let mut body = format!("{meta}\n{snapshot}\n{snapshot}\n");
+        if id == "b" {
+            body.push_str(&format!("{usage}\n{usage}\n"));
+        }
+        fs::write(sessions.join(format!("rollout-{id}.jsonl")), body).unwrap();
+    }
+    let all = overview_at(&state, 1, &dir);
+    assert_eq!(all.totals.tokens, 58);
+    assert_eq!(all.sources.estimated_files, 1);
+    assert_eq!(all.timeline.len(), 60);
+    let one = super::overview::scoped(&state, 1, &dir, Some("vault-1"));
+    assert_eq!(one.totals.tokens, 23);
+    assert_eq!(one.sessions.len(), 1);
+    assert_eq!(one.sources.last_hour_tokens, 23);
+    assert_eq!(
+        super::overview::scoped(&state, 1, &dir, Some("missing"))
+            .totals
+            .tokens,
+        0
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn latest_thread_order_uses_time_not_cli_version() {
+    let dir = temp_dir();
+    let db = Connection::open(dir.join("state_12.sqlite")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE threads(id TEXT,updated_at_ms INTEGER,cli_version TEXT);
+        INSERT INTO threads VALUES('old',1000,'z'),('new',2000,'a');",
+    )
+    .unwrap();
+    drop(db);
+    let (_, rows) = super::threads::read_threads(&dir, 1);
+    assert_eq!(rows[0].id, "new");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_hour_totals_never_use_lifetime_counts_and_filters_share_the_global_source() {
+    let dir = temp_dir();
+    let state = test_state(&dir);
+    let db = Connection::open(dir.join("state_12.sqlite")).unwrap();
+    db.execute_batch("CREATE TABLE threads(id TEXT,updated_at_ms INTEGER,creator_account_id TEXT,tokens_used INTEGER);").unwrap();
+    db.execute(
+        "INSERT INTO threads VALUES('a',?1,'codex-account-1',9000)",
+        [util::now_ms()],
+    )
+    .unwrap();
+    drop(db);
+    assert_eq!(overview_at(&state, 1, &dir).totals.tokens, 0);
+    assert_eq!(overview_at(&state, 24, &dir).totals.tokens, 9000);
+    let sessions = dir.join("sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let at = util::now_iso();
+    let usage = json!({"timestamp":at,"type":"token_usage_record","payload":{"response_id":"r","usage":{"total_tokens":35}}});
+    fs::write(sessions.join("rollout-b.jsonl"), format!("{usage}\n")).unwrap();
+    assert_eq!(overview_at(&state, 24, &dir).totals.tokens, 35);
+    assert_eq!(
+        super::overview::scoped(&state, 24, &dir, Some("vault-1"))
+            .totals
+            .tokens,
+        0
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shared_workspace_requires_an_unambiguous_member() {
+    let accounts = ["a", "b"].map(|id| StoredAccount {
+        id: id.into(),
+        account_id: Some("team".into()),
+        user_id: Some(id.into()),
+        ..Default::default()
+    });
+    let owners = super::Owners::new(&accounts);
+    assert!(owners.resolve(Some("team"), None).is_none());
+    assert!(owners.resolve(Some("team"), Some("c")).is_none());
+    assert_eq!(owners.resolve(Some("team"), Some("B")).unwrap().id, "b");
+}

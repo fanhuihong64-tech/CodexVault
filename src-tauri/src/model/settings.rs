@@ -16,6 +16,8 @@ pub struct Settings {
     pub low_quota_threshold: f64,
     #[serde(default)]
     pub auto_switch_on_low_quota: bool,
+    #[serde(default)]
+    pub reopen_thread_after_switch: bool,
     #[serde(default = "default_auto_switch")]
     pub auto_switch_threshold: f64,
     #[serde(default = "default_live_refresh")]
@@ -67,6 +69,7 @@ impl Default for Settings {
             low_quota_notify: true,
             low_quota_threshold: 20.0,
             auto_switch_on_low_quota: false,
+            reopen_thread_after_switch: false,
             auto_switch_threshold: 15.0,
             live_refresh_secs: 60,
             auto_renew_tokens: true,

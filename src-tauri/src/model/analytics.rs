@@ -134,6 +134,10 @@ pub struct FusionBurn {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FusionSources {
+    #[serde(default)]
+    pub estimated_files: u32,
+    #[serde(default)]
+    pub last_hour_tokens: u64,
     pub threads_db: bool,
     pub rollout_files: u32,
     pub usage_events: u32,

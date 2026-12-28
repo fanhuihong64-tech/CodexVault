@@ -3,6 +3,7 @@ pub mod autostart;
 pub mod backup;
 pub mod capabilities;
 pub mod codex_home;
+mod continuation;
 pub mod credential;
 pub mod diagnostics;
 pub mod dpapi;

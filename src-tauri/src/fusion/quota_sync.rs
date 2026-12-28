@@ -5,12 +5,10 @@ use crate::model::FusionQuotaSync;
 use crate::model::FusionQuotaUpdate;
 use crate::model::QuotaSnapshot;
 use crate::model::QuotaWindow;
-use crate::model::StoredAccount;
 use crate::quota;
 use crate::service;
 use crate::service::AppState;
 use crate::store::AccountPatch;
-use crate::store::VaultStore;
 use crate::util;
 use std::collections::HashMap;
 use std::path::Path;
@@ -69,39 +67,6 @@ pub(super) fn rate_to_quota(sample: &RateSample, at_ms: i64) -> Option<QuotaSnap
     })
 }
 
-fn find_account(
-    store: &VaultStore,
-    account_id: Option<&str>,
-    user_id: Option<&str>,
-) -> Option<StoredAccount> {
-    if let Some(id) = account_id {
-        if let Some(account) = store.accounts.iter().find(|a| {
-            a.account_id
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case(id))
-        }) {
-            return Some(account.clone());
-        }
-    }
-    if let Some(uid) = user_id {
-        if let Some(account) = store.accounts.iter().find(|a| {
-            a.user_id
-                .as_deref()
-                .is_some_and(|v| v.eq_ignore_ascii_case(uid))
-        }) {
-            return Some(account.clone());
-        }
-    }
-    // Only fall back to the active account when the session carries no identity.
-    if account_id.is_none() && user_id.is_none() {
-        return store
-            .active_account_id
-            .as_ref()
-            .and_then(|id| store.get_account(id));
-    }
-    None
-}
-
 /// Fuses the newest Codex `rate_limits` snapshots into the vault. Returns only
 /// the accounts whose cached quota actually advanced.
 pub fn sync_quota(state: &AppState) -> FusionQuotaSync {
@@ -116,6 +81,7 @@ pub(super) fn sync_quota_at(state: &AppState, codex_home: &Path) -> FusionQuotaS
     let mut snapshots = 0u32;
     let mut last_sample_at: Option<i64> = None;
     let mut latest: HashMap<String, &RateSample> = HashMap::new();
+    let owners = super::Owners::new(&store.accounts);
     for summary in &summaries {
         let sample = summary
             .rates
@@ -126,11 +92,9 @@ pub(super) fn sync_quota_at(state: &AppState, codex_home: &Path) -> FusionQuotaS
         snapshots += 1;
         last_sample_at =
             Some(last_sample_at.map_or(sample.at_ms, |current| current.max(sample.at_ms)));
-        let Some(account) = find_account(
-            &store,
-            summary.account_id.as_deref(),
-            summary.user_id.as_deref(),
-        ) else {
+        let Some(account) =
+            owners.resolve(summary.account_id.as_deref(), summary.user_id.as_deref())
+        else {
             continue;
         };
         let entry = latest.entry(account.id.clone()).or_insert(sample);

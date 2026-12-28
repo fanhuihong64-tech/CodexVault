@@ -32,9 +32,22 @@ fn append_history(data_dir: &Path, entry: &NetworkHistoryEntry) {
 
 pub(super) fn record(state: &AppState, entry: NetworkHistoryEntry) -> NetworkHistorySummary {
     let mut history = state.network_history.lock().unwrap();
-    append_history(&state.data_dir, &entry);
+
     history.push(entry);
-    trim(&mut history);
+    // Compact periodically so a continuously open network panel cannot grow the log forever.
+    if history.len() > MAX_HISTORY {
+        history.drain(..MAX_HISTORY / 4);
+        let mut bytes = Vec::new();
+        for item in history.iter() {
+            if serde_json::to_writer(&mut bytes, item).is_ok() {
+                bytes.push(b'\n');
+            }
+        }
+        let _ =
+            crate::util::atomic_write(&state.data_dir.join("logs/network-history.jsonl"), &bytes);
+    } else if let Some(last) = history.last() {
+        append_history(&state.data_dir, last);
+    }
     summarize_history(&history)
 }
 
@@ -52,7 +65,7 @@ fn summarize_history(entries: &[NetworkHistoryEntry]) -> NetworkHistorySummary {
         .iter()
         .filter(|e| {
             chrono::DateTime::parse_from_rfc3339(&e.at)
-                .map(|d| now_secs - d.timestamp() <= (window_minutes as i64) * 60)
+                .map(|d| (0..i64::from(window_minutes) * 60).contains(&(now_secs - d.timestamp())))
                 .unwrap_or(false)
         })
         .collect();
@@ -70,8 +83,7 @@ fn summarize_history(entries: &[NetworkHistoryEntry]) -> NetworkHistorySummary {
     let bucket_secs = (window_minutes as i64 * 60) / bucket_count as i64;
     let mut buckets: Vec<NetworkHistoryBucket> = (0..bucket_count)
         .map(|i| {
-            let start =
-                now_dt - chrono::Duration::seconds((bucket_count - 1 - i) as i64 * bucket_secs);
+            let start = now_dt - chrono::Duration::seconds((bucket_count - i) as i64 * bucket_secs);
             NetworkHistoryBucket {
                 start: start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
                 ..Default::default()
@@ -91,7 +103,28 @@ fn summarize_history(entries: &[NetworkHistoryEntry]) -> NetworkHistorySummary {
             }
         }
     }
+    let mut times: Vec<u64> = recent
+        .iter()
+        .filter_map(|e| {
+            e.route_latency_ms
+                .or_else(|| e.via_proxy_latency_ms.filter(|_| e.via_proxy_ok))
+        })
+        .collect();
+    times.sort_unstable();
+    let percentile = |p: usize| {
+        times
+            .get((times.len() * p).div_ceil(100).saturating_sub(1))
+            .copied()
+    };
     NetworkHistorySummary {
+        latency_p50_ms: percentile(50),
+        latency_p95_ms: percentile(95),
+        latency_samples: times.len() as u32,
+        consecutive_failures: recent
+            .iter()
+            .rev()
+            .take_while(|e| e.severity == "danger")
+            .count() as u32,
         window_minutes,
         total,
         ok_rate: if total > 0 {
@@ -143,5 +176,21 @@ mod tests {
         assert_eq!(report.ok_rate, 1.0);
         assert_eq!(report.by_cause["healthy"], MAX_HISTORY);
         assert!(!report.by_cause.contains_key("oldest"));
+    }
+
+    #[test]
+    fn latency_uses_only_successful_routes_and_counts_the_current_failure_streak() {
+        let now = crate::util::now_iso();
+        let rows = [Some(120), Some(55), Some(80), None, None].map(|latency| NetworkHistoryEntry {
+            at: now.clone(),
+            route_latency_ms: latency,
+            severity: if latency.is_some() { "ok" } else { "danger" }.into(),
+            ..Default::default()
+        });
+        let summary = summarize_history(&rows);
+        assert_eq!(summary.consecutive_failures, 2);
+        assert_eq!(summary.latency_p50_ms, Some(80));
+        assert_eq!(summary.latency_p95_ms, Some(120));
+        assert_eq!(summarize_history(&[]).latency_p95_ms, None);
     }
 }

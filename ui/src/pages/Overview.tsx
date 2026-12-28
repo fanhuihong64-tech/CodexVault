@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { useState } from 'react';
 import {
   ArrowUpRight,
   CircleAlert,
@@ -13,45 +13,11 @@ import {
 import { AccountActions, Ledger, type AccountsProps } from './Accounts';
 import { Heading, IconButton, Tabs } from '../components/UI';
 import { Chart } from '../components/Chart';
-import { analytics, useResource } from '../hooks/useResource';
+import { useUsage } from '../hooks/useResource';
 import { accountName, cn, formatDateTime, formatTokens, initials, planLabel, relativeTime } from '../lib';
 import type { PageKey, QuotaWindow, ResumePoint } from '../types';
 
-const Weave = memo(function Weave() {
-  return (
-    <svg className="weave" viewBox="0 0 550 280" preserveAspectRatio="none" aria-hidden="true">
-      <defs>
-        <linearGradient id="thread">
-          <stop stopColor="#e2d8ff" stopOpacity="0" />
-          <stop offset=".5" stopColor="#ebe8ff" stopOpacity=".45" />
-          <stop offset="1" stopColor="#b2faff" stopOpacity=".85" />
-        </linearGradient>
-      </defs>
-      {Array.from({ length: 68 }, (_, i) => (
-        <path
-          key={i}
-          fill="none"
-          stroke="url(#thread)"
-          strokeWidth=".85"
-          d={
-            'M 55 ' +
-            (72 + i * 2.8) +
-            ' C 320 ' +
-            (90 + i * 2.5) +
-            ' 300 ' +
-            (270 - i * 4.4) +
-            ' 411 ' +
-            (68 - i * 0.61) +
-            ' S 535 ' +
-            (140 + i * 1.4) +
-            ' 603 ' +
-            (-31 + i * 1.88)
-          }
-        />
-      ))}
-    </svg>
-  );
-});
+import { Weave } from '../components/Weave';
 
 function Balance({
   quota: q,
@@ -88,7 +54,7 @@ const ranges = ['24 小时', '7 天'] as const;
 function Usage({ revision, open }: { revision?: number; open: () => void }) {
   const [range, set] = useState<(typeof ranges)[number]>('24 小时');
   const days = range === '7 天';
-  const { data, error, reload } = useResource(analytics, days ? 168 : 24, revision, 60000);
+  const { data, error, reload } = useUsage(days ? 168 : 24, '', revision);
   return (
     <section className="card usage">
       <div className="between">
@@ -121,7 +87,7 @@ function Usage({ revision, open }: { revision?: number; open: () => void }) {
 export function OverviewPage(
   p: AccountsProps & {
     go: (key: PageKey) => void;
-    resume: (point: ResumePoint, action: 'resume' | 'dismiss') => void;
+    resume: (point: ResumePoint, action: 'resume' | 'dismiss' | 'open') => void;
   },
 ) {
   const s = p.snapshot,
@@ -143,6 +109,12 @@ export function OverviewPage(
       {point?.status === 'pending' && (
         <div className="notice">
           <span className="ellipsis">{point.task.title || '上次任务'}</span>
+          {point.task.threadId && point.toAccountId === s.activeAccountId && (
+            <button className="btn btn--sm" onClick={() => p.resume(point, 'open')}>
+              <ArrowUpRight size={14} />
+              打开会话
+            </button>
+          )}
           <button className="btn btn--sm" onClick={() => p.resume(point, 'resume')}>
             <Copy size={14} />
             复制续接指令

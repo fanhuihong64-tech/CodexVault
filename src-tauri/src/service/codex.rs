@@ -10,7 +10,7 @@ use crate::process;
 pub async fn open_codex(
     state: tauri::State<'_, AppState>,
 ) -> Result<CodexAppControlResult, String> {
-    let _operation = state.maintenance.operation()?;
+    let _operation = state.maintenance.begin_switch()?;
     let detection = process::detect_codex_processes();
     let snapshot = get_snapshot_inner(&state);
     if detection.running {
@@ -48,7 +48,7 @@ pub async fn open_codex(
 
 #[tauri::command]
 pub fn close_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlResult, String> {
-    let _operation = state.maintenance.operation()?;
+    let _operation = state.maintenance.begin_switch()?;
     let detection = process::detect_codex_processes();
     let snapshot = get_snapshot_inner(&state);
     if !detection.running {
@@ -87,7 +87,7 @@ pub fn close_codex(state: tauri::State<'_, AppState>) -> Result<CodexAppControlR
 pub async fn repair_codex_network(
     state: tauri::State<'_, AppState>,
 ) -> Result<CodexNetworkRepairResult, String> {
-    let _operation = state.maintenance.operation()?;
+    let _operation = state.maintenance.begin_switch()?;
     repair_codex_network_inner(&state)
 }
 

@@ -439,9 +439,16 @@ export function SettingsPage({
               />
               <Toggle
                 label="低额度时自动切换"
-                hint="将重启 Codex，可能中断正在运行的任务。"
+                hint="自动刷新时检查额度。检测到任务运行中将暂缓切换。"
                 checked={s.autoSwitchOnLowQuota}
                 onChange={(v) => onUpdate({ autoSwitchOnLowQuota: v })}
+                disabled={saving}
+              />
+              <Toggle
+                label="切换后尝试打开原会话"
+                hint="仅在重启并核对登录后打开最近的线程。不会自动发送指令。"
+                checked={!!s.reopenThreadAfterSwitch}
+                onChange={(v) => onUpdate({ reopenThreadAfterSwitch: v })}
                 disabled={saving}
               />
             </div>

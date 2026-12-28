@@ -111,7 +111,8 @@ export const tauri = {
     }),
   monitorStatus: () => invoke<MonitorStatus>('monitor_status'),
   quotaHistory: (accountId: string) => invoke<QuotaHistory>('quota_history', { accountId }),
-  fusionOverview: (rangeHours: number) => invoke<FusionOverview>('fusion_overview', { rangeHours }),
+  fusionOverview: (rangeHours: number, accountId?: string) =>
+    invoke<FusionOverview>('fusion_overview', { rangeHours, accountId: accountId || null }),
   fusionSyncQuota: () => invoke<FusionQuotaSync>('fusion_sync_quota'),
   backupExport: (passphrase?: string) =>
     invoke<BackupExportResult>('backup_export', { passphrase: passphrase ?? null }),
@@ -123,7 +124,7 @@ export const tauri = {
   backupSnapshots: () => invoke<BackupSnapshotInfo[]>('backup_snapshots'),
   backupRestoreSnapshot: (name: string) => invoke<BackupImportResult>('backup_restore_snapshot', { name }),
   syncLogin: (accountId: string) => invoke<AddResult | null>('sync_login', { accountId }),
-  resumeAction: (id: string, action: 'resume' | 'dismiss') =>
+  resumeAction: (id: string, action: 'resume' | 'dismiss' | 'open') =>
     invoke<{ snapshot: VaultSnapshot; prompt?: string }>('resume_action', { id, action }),
   updateSettings: (patch: Partial<Settings>) => invoke<VaultSnapshot>('update_settings', { patch }),
   totpCode: (accountId: string) => invoke<TotpCodeResult>('totp_code', { accountId }),

@@ -24,7 +24,16 @@ export function NetworkPage(p: Props) {
   const steps = [
     [Server, '系统代理', b?.proxy.configured ? b.proxy.listening : undefined, b?.proxy.url || '直连'],
     [Globe2, 'DNS', b?.dns.ok, b?.dns.addresses?.join(', ') || b?.dns.error],
-    [Waypoints, '后端', via?.ok, via?.latencyMs != null ? via.latencyMs + ' ms' : via?.error],
+    [
+      Waypoints,
+      '后端',
+      b?.cause === 'upstream-busy' ? false : via?.ok,
+      b?.cause === 'upstream-busy'
+        ? 'HTTP ' + via?.status
+        : via?.latencyMs != null
+          ? via.latencyMs + ' ms'
+          : via?.error,
+    ],
     [
       Radio,
       '长连接',
@@ -47,7 +56,7 @@ export function NetworkPage(p: Props) {
       <section className="card">
         <div className="between">
           <h2>{b?.title || '等待网络检测'}</h2>
-          <small>{formatDateTime(b?.checkedAt)}</small>
+          <small>前台每 30 秒 · {formatDateTime(b?.checkedAt)}</small>
         </div>
         <div className="route">
           {steps.map(([Icon, title, ok, info]) => (
@@ -83,6 +92,22 @@ export function NetworkPage(p: Props) {
                 近 {n.history.windowMinutes} 分钟 · {n.history.total} 次检测 ·{' '}
                 {Math.round(n.history.okRate * 100)}% 正常
               </p>
+              <div className="network-readings">
+                <div title="有效探测的中位延迟">
+                  <small>中位延迟</small>
+                  <strong>{n.history.latencyP50Ms == null ? '—' : n.history.latencyP50Ms + ' ms'}</strong>
+                </div>
+                <div title={'最近 ' + (n.history.latencySamples || 0) + ' 次有效采样的第 95 百分位'}>
+                  <small>P95 延迟</small>
+                  <strong>{n.history.latencyP95Ms == null ? '—' : n.history.latencyP95Ms + ' ms'}</strong>
+                </div>
+                <div>
+                  <small>连续失败</small>
+                  <strong className={n.history.consecutiveFailures ? 'warn' : ''}>
+                    {n.history.consecutiveFailures ?? 0} 次
+                  </strong>
+                </div>
+              </div>
               <div className="net-bars">
                 {n.history.buckets.map((x) => (
                   <i

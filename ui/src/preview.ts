@@ -133,7 +133,7 @@ let mockSnapshot: VaultSnapshot = {
   meta: {
     dataDir: 'C:\\Users\\Demo\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.5.0',
+    appVersion: '2.5.1',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Demo\\.codex',
     history: {
@@ -209,6 +209,10 @@ function mockNetwork(): NetworkHealthSnapshot {
       windowMinutes: 60,
       total: 48,
       okRate: 0.94,
+      latencyP50Ms: 382,
+      latencyP95Ms: 647,
+      latencySamples: 46,
+      consecutiveFailures: 0,
       byCause: { healthy: 45, 'proxy-upstream': 2, 'codex-reconnect': 1 },
       buckets: Array.from({ length: 10 }, (_, i) => ({
         start: new Date(bucketBase + i * 6 * 60_000).toISOString(),
@@ -325,24 +329,28 @@ function mockDiagnostics(): DiagnosticsSummary {
   };
 }
 
-function mockFusion(rangeHours: number): FusionOverview {
-  const bucketHours = rangeHours <= 26 ? 1 : rangeHours <= 200 ? 6 : 24;
-  const count = rangeHours <= 26 ? 24 : rangeHours <= 200 ? 28 : 30;
+function mockFusion(rangeHours: number, accountId?: string): FusionOverview {
+  const weight = accountId
+    ? ([0.52, 0.3, 0.18][mockSnapshot.accounts.findIndex((a) => a.id === accountId)] ?? 0)
+    : 1;
+
+  const bucketHours = rangeHours === 1 ? 1 / 60 : rangeHours <= 26 ? 1 : rangeHours <= 200 ? 6 : 24;
+  const count = rangeHours === 1 ? 60 : rangeHours <= 26 ? 24 : rangeHours <= 200 ? 28 : 30;
   const bucketMs = bucketHours * 3_600_000;
   const start = Date.now() - bucketMs * count;
   const buckets = Array.from({ length: count }, (_, index) => {
     const wave = 0.5 + 0.5 * Math.sin((index / count) * Math.PI * 2.4 + 0.7);
-    const input = Math.round(90_000 * wave * (0.7 + ((index * 37) % 13) / 18));
-    const cached = Math.round(input * 0.62);
-    const output = Math.round(input * 0.09);
-    const reasoning = Math.round(input * 0.025);
+    const input = Math.round(weight * bucketHours * 90_000 * wave * (0.7 + ((index * 37) % 13) / 18));
+    const cached = Math.round(input * (0.62 + 0.24 * Math.sin(index * 1.7)));
+    const output = Math.round(input * (0.09 + 0.045 * Math.cos(index * 2.3)));
+    const reasoning = Math.round(output * (0.31 + 0.19 * Math.sin(index * 0.9)));
     return {
       start: new Date(start + index * bucketMs).toISOString(),
       input,
       cached,
       output,
       reasoning,
-      total: input + output + reasoning,
+      total: input + output,
       primaryUsed: Math.min(100, Math.max(0, (index / count) * 84 + ((index * 7) % 9))),
       secondaryUsed: Math.min(100, 42 + index * 1.5),
     };
@@ -364,14 +372,15 @@ function mockFusion(rangeHours: number): FusionOverview {
       name: account.label || account.name || account.email || account.id,
       accountId: account.accountId,
       planType: account.planType,
-      tokens: Math.round(totals.tokens * [0.52, 0.3, 0.18][index % 3]),
+      tokens: accountId ? totals.tokens : Math.round(totals.tokens * [0.52, 0.3, 0.18][index % 3]),
       sessions: [12, 7, 4][index % 3],
       lastActiveAt: minsFromNow(-[3, 42, 260][index % 3]),
       primaryRemaining: account.quota?.primary?.remainingPercent,
       secondaryRemaining: account.quota?.secondary?.remainingPercent,
       quotaFetchedAt: account.lastSyncedAt,
       active: account.id === mockSnapshot.activeAccountId,
-    }));
+    }))
+    .filter((a) => !accountId || a.id === accountId);
   const latest = buckets[buckets.length - 1];
   const samples = buckets.slice(-12).map((bucket) => ({
     at: bucket.start,
@@ -413,8 +422,7 @@ function mockFusion(rangeHours: number): FusionOverview {
       label: project,
       tokens: Math.round(totals.tokens * [0.46, 0.28, 0.16, 0.1][index]),
       share: [0.46, 0.28, 0.16, 0.1][index],
-      detail:
-        index === 0 ? 'E:\\GitHub\\CodexVault' : index === 1 ? 'E:\\GitHub\\AtlasDemo' : undefined,
+      detail: index === 0 ? 'E:\\GitHub\\CodexVault' : index === 1 ? 'E:\\GitHub\\AtlasDemo' : undefined,
     })),
     sessions: sessionTitles.map((title, index) => ({
       id: 'session-' + index,
@@ -491,7 +499,8 @@ function mockFusion(rangeHours: number): FusionOverview {
     },
     sources: {
       threadsDb: true,
-      rolloutFiles: 13,
+      lastHourTokens: rangeHours === 1 ? totals.tokens : Math.round(63834 * weight),
+      rolloutFiles: accountId ? 5 : 13,
       usageEvents: 415,
       quotaSnapshots: 419,
       truncatedFiles: 2,
@@ -657,9 +666,7 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       const patch = args.patch as { label?: string; note?: string };
       mockSnapshot = {
         ...mockSnapshot,
-        accounts: mockSnapshot.accounts.map((a) =>
-          a.id === id ? { ...a, ...patch, updatedAt: now() } : a,
-        ),
+        accounts: mockSnapshot.accounts.map((a) => (a.id === id ? { ...a, ...patch, updatedAt: now() } : a)),
       };
       return mockSnapshot as T;
     }
@@ -787,7 +794,10 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         updatedAccounts: [],
       } as BackupImportResult as T;
     case 'fusion_overview':
-      return mockFusion((args.rangeHours as number) || 24) as FusionOverview as T;
+      return mockFusion(
+        (args.rangeHours as number) || 24,
+        args.accountId as string | undefined,
+      ) as FusionOverview as T;
     case 'fusion_sync_quota':
       return {
         checkedAt: now(),
@@ -854,6 +864,7 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         toAccountName: target.label || target.name || '未命名账户',
         task: {
           title: '继续当前任务',
+          threadId: '018f4444-1111-7777-8888-000000000001',
           cwd: 'E:\\GitHub\\CodexVault',
           source: 'sqlite',
           sessionFiles: 42,
@@ -894,7 +905,7 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
       } as SwitchResult as T;
     }
     case 'resume_action':
-      if (mockSnapshot.resumePoint) {
+      if (mockSnapshot.resumePoint && args.action !== 'open') {
         mockSnapshot = {
           ...mockSnapshot,
           resumePoint: {

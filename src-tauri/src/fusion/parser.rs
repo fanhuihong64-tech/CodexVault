@@ -4,13 +4,13 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::io::SeekFrom;
-use std::io::{Read, Seek};
+use std::io::{BufRead, BufReader, Read, Seek};
 use std::path::Path;
 
 const TAIL_BYTES: u64 = 2 * 1024 * 1024;
-const HEAD_BYTES: u64 = 96 * 1024;
+const HEAD_BYTES: u64 = 1024 * 1024;
 
-const MAX_USAGE_EVENTS: usize = 4000;
+pub(super) const MAX_USAGE_EVENTS: usize = 4000;
 const MAX_RATE_SAMPLES: usize = 240;
 
 fn read_head(path: &Path, max_bytes: u64) -> String {
@@ -18,11 +18,13 @@ fn read_head(path: &Path, max_bytes: u64) -> String {
         return String::new();
     };
     let mut buf = Vec::new();
-    let _ = file.take(max_bytes).read_to_end(&mut buf);
+    let _ = BufReader::new(file)
+        .take(max_bytes)
+        .read_until(b'\n', &mut buf);
     String::from_utf8_lossy(&buf).to_string()
 }
 
-fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<(String, bool)> {
+pub(super) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<(String, bool)> {
     let mut file = fs::File::open(path)?;
     let size = file.metadata()?.len();
     let truncated = size > max_bytes;
@@ -107,7 +109,7 @@ fn parse_usage(
     let total = usage
         .get("total_tokens")
         .and_then(Value::as_u64)
-        .unwrap_or(input + output);
+        .unwrap_or(input.saturating_add(output));
     summary.usage.push(UsageEvent {
         at_ms,
         model: payload
@@ -204,6 +206,8 @@ pub(super) fn parse_rollout(path: &Path, mtime: i64, size: u64) -> RolloutSummar
     };
     summary.truncated = truncated;
     let mut seen_usage = HashSet::new();
+    let mut fallback = Vec::new();
+    let mut prior_total = None;
     let mut current_model: Option<String> = None;
     let mut lines = tail.lines();
     if truncated {
@@ -254,9 +258,41 @@ pub(super) fn parse_rollout(path: &Path, mtime: i64, size: u64) -> RolloutSummar
                     && at_ms > 0 =>
             {
                 parse_rate(&mut summary, &value, at_ms);
+                // Repeated quota notifications often carry the same cumulative usage.
+                if let Some(info) = value.pointer("/payload/info") {
+                    if let (Some(total), Some(last)) = (
+                        info.pointer("/total_token_usage/total_tokens")
+                            .and_then(Value::as_u64),
+                        info.get("last_token_usage").filter(|v| v.is_object()),
+                    ) {
+                        let input = num_u64(last, "input_tokens");
+                        let output = num_u64(last, "output_tokens");
+                        let amount = last
+                            .get("total_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(input.saturating_add(output));
+                        if prior_total != Some(total) && amount > 0 && total >= amount {
+                            fallback.push(UsageEvent {
+                                at_ms,
+                                model: current_model.clone(),
+                                input,
+                                output,
+                                cached: num_u64(last, "cached_input_tokens"),
+                                reasoning: num_u64(last, "reasoning_output_tokens"),
+                                total: amount,
+                                thread_id: summary.session_id.clone(),
+                            });
+                        }
+                        prior_total = Some(total);
+                    }
+                }
             }
             _ => {}
         }
+    }
+    if summary.usage.is_empty() && !fallback.is_empty() {
+        summary.usage = fallback;
+        summary.estimated = true;
     }
     summary.usage.sort_by_key(|event| event.at_ms);
     if summary.usage.len() > MAX_USAGE_EVENTS {

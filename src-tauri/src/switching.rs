@@ -7,8 +7,8 @@
 #![allow(unused_assignments)]
 
 use crate::codex_home;
-use crate::credential;
-use crate::login;
+mod auth;
+mod checks;
 use crate::maintenance::{EVENT_SNAPSHOT, EVENT_SWITCH_PROGRESS};
 use crate::model::*;
 use crate::netutil;
@@ -16,9 +16,9 @@ use crate::process;
 use crate::service::{self, AppState};
 use crate::store::account_needs_relogin;
 use crate::util;
+use auth::{capture_login, matches_login, read_login, rollback_auth};
 use serde_json::Value;
 use std::fs;
-use std::path::Path;
 use tauri::{AppHandle, Emitter, Manager};
 
 fn stage_template() -> Vec<SwitchStage> {
@@ -84,17 +84,6 @@ struct SwitchContext<'a> {
     reason: &'a str,
 }
 
-fn rollback_auth(path: &Path, original: Option<&str>) {
-    match original {
-        Some(raw) => {
-            let _ = codex_home::atomic_write_codex_file(path, raw);
-        }
-        None => {
-            let _ = fs::remove_file(path);
-        }
-    }
-}
-
 pub async fn switch(
     app: &AppHandle,
     account_id: &str,
@@ -103,7 +92,11 @@ pub async fn switch(
     reason: &str,
 ) -> Result<SwitchResult, String> {
     let state = app.state::<AppState>();
-    let _guard = state.maintenance.begin_switch()?;
+    let _guard = if reason == "manual" {
+        state.maintenance.wait_for_switch().await?
+    } else {
+        state.maintenance.begin_switch()?
+    };
     let now = util::now_iso();
     let mut stages = stage_template();
     #[allow(unused_assignments)]
@@ -182,73 +175,25 @@ pub async fn switch(
         // Local safety snapshot of the whole vault before any credential changes.
         let _ = crate::backup::write_local_snapshot(&state);
         let auth_path = codex_home::resolve_shared_auth_path();
-        let current_raw = fs::read_to_string(&auth_path).ok();
-        let mut backup = "none";
-        if let Some(raw) = current_raw.as_deref() {
-            let mut store = state.store.lock().unwrap();
-            match credential::parse_auth_json(raw) {
-                Ok(parsed) => {
-                    let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
-                    let matched = store
-                        .accounts
-                        .iter()
-                        .find(|a| a.id != target.id && login::matches_identity(a, &meta))
-                        .map(|a| a.id.clone());
-                    match matched {
-                        Some(id) => {
-                            // Store the outgoing tokens back into their own space, but
-                            // keep that account's quota, sync time and saved login secret.
-                            if let Some(previous) = store.get_account(&id) {
-                                let mut payload = parsed.payload.clone();
-                                if let Ok(old) = store.decrypt_secret(&previous) {
-                                    payload.login = old.login;
-                                }
-                                let meta = credential::describe_payload(&payload, "oauth");
-                                let mut next = previous;
-                                if let Ok(cipher) = store.encrypt_secret(&payload) {
-                                    next.secret_cipher = Some(cipher);
-                                    next.token_hint = meta.token_hint;
-                                    next.has_refresh_token = meta.has_refresh_token;
-                                    next.email = meta.email.or(next.email);
-                                    next.name = meta.name.or(next.name);
-                                    next.account_id = meta.account_id.or(next.account_id);
-                                    next.user_id = meta.user_id.or(next.user_id);
-                                    next.token_expires_at =
-                                        meta.token_expires_at.or(next.token_expires_at);
-                                    next.last_refreshed_at =
-                                        parsed.last_refresh.or(next.last_refreshed_at);
-                                    if store.save_account(next).is_ok() {
-                                        backup = "vault";
-                                    }
-                                }
-                            }
-                        }
-                        None => {
-                            let dir = state.data_dir.join("backups");
-                            if fs::create_dir_all(&dir).is_ok() {
-                                if let Ok(cipher) = store.encrypt_text(raw) {
-                                    let path = dir.join(format!("auth-{}.enc", util::now_ms()));
-                                    if fs::write(path, cipher).is_ok() {
-                                        backup = "encrypted-file";
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(_) => {
-                    let dir = state.data_dir.join("backups");
-                    if fs::create_dir_all(&dir).is_ok() {
-                        if let Ok(cipher) = store.encrypt_text(raw) {
-                            let path = dir.join(format!("auth-{}.enc", util::now_ms()));
-                            if fs::write(path, cipher).is_ok() {
-                                backup = "encrypted-file";
-                            }
-                        }
-                    }
-                }
+        let current_raw = read_login(&auth_path)?;
+        if reason == "auto-quota" {
+            let store = state.store.lock().unwrap();
+            let source = from_id
+                .and_then(|id| store.get_account(id))
+                .ok_or("未找到原账户，已暂停自动切换。")?;
+            if !crate::maintenance::auto_eligible(&source, &target, &store.settings, util::now_ms())
+                || !current_raw
+                    .as_deref()
+                    .is_some_and(|raw| matches_login(raw, &source))
+            {
+                return Err("本机登录、设置或额度已变化，已暂停自动切换。".into());
             }
         }
+        let backup = if let Some(raw) = current_raw.as_deref() {
+            capture_login(&state, raw, &target.id)?
+        } else {
+            "none"
+        };
         emit_stage(
             app,
             &mut stages,
@@ -310,6 +255,12 @@ pub async fn switch(
             "running",
             Some("检查 Codex 进程".into()),
         );
+        if reason == "auto-quota" && crate::continuation::busy() {
+            return Err("检测到任务进行中，已推迟自动切换。".into());
+        }
+        if read_login(&auth_path)? != current_raw {
+            return Err("本机登录已更新，已取消切换。".into());
+        }
         let detection = process::detect_codex_processes();
         let was_running = detection.running;
         let mut closed = 0u32;
@@ -361,6 +312,9 @@ pub async fn switch(
             let latest_secret = store.decrypt_secret(&latest)?;
             (latest, latest_secret)
         };
+        if read_login(&auth_path)? != current_raw {
+            return Err("本机登录已更新，保留最新凭证，请重试。".into());
+        }
         let base_json: Option<Value> = current_raw
             .as_deref()
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
@@ -396,17 +350,15 @@ pub async fn switch(
             "running",
             Some("回读并校验身份".into()),
         );
-        let written_ok = fs::read_to_string(&auth_path)
-            .ok()
-            .and_then(|raw| credential::parse_auth_json(&raw).ok())
-            .map(|parsed| {
-                let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
-                login::matches_identity(&latest, &meta)
-            })
-            .unwrap_or(false);
+        let written_ok =
+            fs::read_to_string(&auth_path).is_ok_and(|raw| matches_login(&raw, &latest));
         if !written_ok {
-            rollback_auth(&auth_path, current_raw.as_deref());
-            return Err("切换校验失败，已恢复原登录凭证。".into());
+            return Err(rollback_auth(
+                &auth_path,
+                current_raw.as_deref(),
+                &content,
+                "切换校验失败",
+            ));
         }
 
         // ---- commit: active account + resume point are persisted atomically ----
@@ -430,7 +382,14 @@ pub async fn switch(
         };
         {
             let mut store = state.store.lock().unwrap();
-            store.commit_switch(&latest.id, resume.clone())?;
+            if let Err(err) = store.commit_switch(&latest.id, resume.clone()) {
+                return Err(rollback_auth(
+                    &auth_path,
+                    current_raw.as_deref(),
+                    &content,
+                    &err,
+                ));
+            }
         }
         emit_stage(
             app,
@@ -483,7 +442,12 @@ pub async fn switch(
                     "done",
                     Some("已重新打开 Codex".into()),
                 );
-                tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                for _ in 0..16 {
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                    if process::detect_codex_processes().running {
+                        break;
+                    }
+                }
             } else {
                 launch_error = launch.error;
                 emit_stage(
@@ -513,148 +477,46 @@ pub async fn switch(
         let history_unchanged = codex_home::history_equals(&history_before, &history_after);
         let target_quota = service::active_quota_status(&latest);
         let mut warnings = Vec::new();
+        let reopen = state
+            .store
+            .lock()
+            .unwrap()
+            .settings
+            .reopen_thread_after_switch;
+        if reopen && relaunched && runtime.auth_matches_active && runtime.codex_process_running {
+            if let Err(e) = crate::continuation::reopen(&resume) {
+                warnings.push(e);
+            }
+        }
         if let Some(err) = &launch_error {
             warnings.push(format!("Codex 已关闭但未能自动重新打开：{err}"));
         }
         if !history_unchanged {
             warnings.push("检测到历史文件在切换期间发生变化。".into());
         }
-        let checks = vec![
-            SwitchCheck {
-                id: "credential".into(),
-                label: "目标凭证有效".into(),
-                status: if latest.status == "ok" {
-                    "pass".into()
-                } else {
-                    "warn".into()
-                },
-                detail: if latest.status == "ok" {
-                    "额度与账号校验通过".into()
-                } else {
-                    "凭证可用，额度刷新未完成".into()
-                },
-            },
-            SwitchCheck {
-                id: "auth-identity".into(),
-                label: "本机登录身份匹配".into(),
-                status: if runtime.auth_matches_active {
-                    "pass".into()
-                } else {
-                    "warn".into()
-                },
-                detail: runtime
-                    .active_account_name
-                    .clone()
-                    .unwrap_or_else(|| to_name.clone()),
-            },
-            SwitchCheck {
-                id: "token".into(),
-                label: "访问令牌可用".into(),
-                status: if runtime.token_usable {
-                    "pass".into()
-                } else {
-                    "warn".into()
-                },
-                detail: if runtime.token_usable {
-                    if runtime.refresh_token_present {
-                        "可自动续期".into()
-                    } else {
-                        "无刷新令牌".into()
-                    }
-                } else {
-                    "令牌可能已过期".into()
-                },
-            },
-            SwitchCheck {
-                id: "backup".into(),
-                label: "原登录凭证已备份".into(),
-                status: if backup == "none" {
-                    "skip".into()
-                } else {
-                    "pass".into()
-                },
-                detail: match backup {
-                    "vault" => "已存回对应隔离空间".into(),
-                    "encrypted-file" => "已写入 backups 加密备份".into(),
-                    _ => "此前无本机登录".into(),
-                },
-            },
-            SwitchCheck {
-                id: "history".into(),
-                label: "聊天记录与项目完整".into(),
-                status: if history_unchanged {
-                    "pass".into()
-                } else {
-                    "warn".into()
-                },
-                detail: format!(
-                    "{} 个会话文件{}",
-                    history_after.summary.session_files + history_after.summary.archived_files,
-                    if history_unchanged {
-                        " · 未改动"
-                    } else {
-                        " · 有外部写入"
-                    }
-                ),
-            },
-            SwitchCheck {
-                id: "config".into(),
-                label: "config.toml 未改动".into(),
-                status: if history_after.summary.config_present {
-                    "pass".into()
-                } else {
-                    "skip".into()
-                },
-                detail: "仅替换 auth.json".into(),
-            },
-            SwitchCheck {
-                id: "quota".into(),
-                label: "额度检测".into(),
-                status: match target_quota.as_str() {
-                    "ok" => "pass".into(),
-                    "unknown" => "skip".into(),
-                    _ => "warn".into(),
-                },
-                detail: match target_quota.as_str() {
-                    "ok" => "当前额度健康".into(),
-                    "low" => "当前额度偏低".into(),
-                    "exhausted" => "当前额度已耗尽".into(),
-                    _ => "暂无额度数据".into(),
-                },
-            },
-            SwitchCheck {
-                id: "task".into(),
-                label: "任务断点续接".into(),
-                status: "pass".into(),
-                detail: format!("已保存「{task_title}」"),
-            },
-            SwitchCheck {
-                id: "runtime".into(),
-                label: "Codex 运行状态".into(),
-                status: if was_running {
-                    if relaunched {
-                        "pass".into()
-                    } else {
-                        "warn".into()
-                    }
-                } else if runtime.codex_process_running {
-                    "warn".into()
-                } else {
-                    "pass".into()
-                },
-                detail: if was_running {
-                    if relaunched {
-                        "Codex 已重新打开".into()
-                    } else {
-                        "Codex 已关闭，请手动重新打开".into()
-                    }
-                } else if runtime.codex_process_running {
-                    "Codex 正在运行，重启后新登录生效".into()
-                } else {
-                    "未检测到运行中的 Codex".into()
-                },
-            },
-        ];
+        let history = SwitchHistoryResult {
+            summary: history_after.summary.clone(),
+            preserved_count: history_after.summary.session_files
+                + history_after.summary.archived_files,
+            history_unchanged,
+        };
+        let process_control = SwitchProcessControl {
+            was_running,
+            closed,
+            close_failed: 0,
+            relaunched,
+            launched_path,
+            launch_error,
+        };
+        let checks = checks::summarize(
+            &latest,
+            &runtime,
+            &history,
+            &process_control,
+            backup,
+            &target_quota,
+            &task_title,
+        );
 
         let _ = app.emit(EVENT_SNAPSHOT, &snapshot);
         Ok(SwitchResult {
@@ -663,26 +525,14 @@ pub async fn switch(
             switched_at: now,
             refresh_error: None,
             backup: backup.to_string(),
-            history: SwitchHistoryResult {
-                summary: history_after.summary.clone(),
-                preserved_count: history_after.summary.session_files
-                    + history_after.summary.archived_files,
-                history_unchanged,
-            },
+            history,
             stages: stages.clone(),
             checks,
             runtime,
             resume_point: Some(resume),
             reason: reason.to_string(),
             target_quota,
-            process_control: SwitchProcessControl {
-                was_running,
-                closed,
-                close_failed: 0,
-                relaunched,
-                launched_path,
-                launch_error,
-            },
+            process_control,
             warnings,
         })
     }

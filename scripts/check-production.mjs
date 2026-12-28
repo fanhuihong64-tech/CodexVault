@@ -30,16 +30,65 @@ try {
     const handlers = {};
     const base = {
       revision: 1,
-      meta: { appVersion: '2.5.0', dataDir: 'fixture', encryptionAvailable: true },
+      meta: { appVersion: '2.5.1', dataDir: 'fixture', encryptionAvailable: true },
       settings: { theme: 'light', lowQuotaThreshold: 20 },
       accounts: [],
     };
+    let tokenCount = 123;
+    window.updateUsage = (next) => {
+      tokenCount = next;
+      handlers['vault://usage']({ payload: null });
+    };
     window.__TAURI__ = {
       core: {
-        async invoke(command) {
+        async invoke(command, args) {
           if (command === 'get_snapshot') return base;
           if (command === 'monitor_status') return { accounts: [], enabled: false };
-          if (command === 'fusion_overview') return { timeline: [], totals: { tokens: 0, sessions: 0 } };
+          if (command === 'fusion_overview') {
+            const tokens = args.accountId === 'a1' ? tokenCount : 0;
+            const now = new Date().toISOString();
+            const sample = {
+              start: now,
+              input: tokens,
+              output: 0,
+              cached: tokens,
+              reasoning: 0,
+              total: tokens,
+            };
+            return {
+              generatedAt: now,
+              accounts: [],
+              models: [],
+              projects: [],
+              sessions: [],
+              sources: { lastHourTokens: tokens, rolloutFiles: 1, usageEvents: tokens ? 1 : 0 },
+              timeline: [sample, sample],
+              totals: { ...sample, tokens, cacheHitRate: tokens ? 1 : 0, sessions: 0 },
+            };
+          }
+          if (command === 'network_probe') {
+            return {
+              probe: {
+                title: '上游服务暂不可用',
+                cause: 'upstream-busy',
+                severity: 'warn',
+                checkedAt: new Date().toISOString(),
+                proxy: { configured: true, listening: true },
+                dns: { ok: true },
+                viaProxy: { ok: true, status: 429, latencyMs: 321 },
+                codex: { running: true, reconnectActive: false },
+              },
+              history: {
+                windowMinutes: 60,
+                total: 1,
+                okRate: 0,
+                buckets: [],
+                latencyP50Ms: 321,
+                latencyP95Ms: 321,
+              },
+              userEnv: { applied: false },
+            };
+          }
           if (command === 'codex_capabilities') return { detected: false };
           if (command === 'report_client_error') return;
           throw new Error(command);
@@ -100,6 +149,62 @@ try {
   await page.getByLabel('搜索账户').fill('account-149@');
   await page.waitForFunction(() => document.querySelectorAll('.account').length === 1);
   assert.equal(await page.locator('main').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
+  await page.getByRole('button', { name: '用量分析', exact: true }).click();
+  const total = page.locator('button[data-metric=total] strong');
+  const waitForAmount = (value) =>
+    page.waitForFunction(
+      (amount) => document.querySelector('button[data-metric=total] strong')?.textContent === amount,
+      value,
+    );
+  await waitForAmount('0');
+  await page.getByLabel('统计账户').selectOption('a1');
+  await waitForAmount('123');
+  assert.equal(await page.locator('.metric-label small').innerText(), '100%');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await total.evaluate(async (el) => {
+    window.beforeDigits = Array.from(el.children);
+    await Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished));
+  });
+  await page.evaluate(() => window.updateUsage(124));
+  await waitForAmount('124');
+  assert.deepEqual(
+    await total.evaluate((el) =>
+      Array.from(el.children).map((n, i) => [
+        n === window.beforeDigits[i],
+        n.getAnimations().some((a) => a.animationName === 'roll-digit'),
+      ]),
+    ),
+    [
+      [true, true],
+      [true, true],
+      [false, true],
+    ],
+  );
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.evaluate(() => window.updateUsage(999_999_999_999));
+  await waitForAmount('1000.00B');
+  assert.ok(await total.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  await page.getByLabel('统计账户').selectOption('a2');
+  await waitForAmount('0');
+  assert.equal(await page.locator('.sparkline').count(), 0);
+  console.log('Account-scoped usage, live event, changed digit only, large totals, empty chart passed');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.getByRole('button', { name: '网络', exact: true }).click();
+  await page.getByText('HTTP 429', { exact: true }).waitFor();
+  assert.equal(await page.locator('.route .warn').count(), 1);
+  const liveLinks = () =>
+    page
+      .locator('.route')
+      .evaluate(
+        (el) =>
+          el
+            .getAnimations({ subtree: true })
+            .filter((a) => a.animationName === 'transmit' && a.playState === 'running').length,
+      );
+  assert.equal(await liveLinks(), 1);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await liveLinks(), 0);
+  console.log('HTTP 429 stops both adjacent links, reduced motion stops all links');
   assert.deepEqual(errors, []);
   console.log('150 accounts, zero quota, long names, search and late snapshot passed');
 } finally {

@@ -25,6 +25,7 @@ import type { PageKey, VaultSnapshot, MonitorStatus } from '../types';
 import { accountName, cn } from '../lib';
 import { isTauri } from '../api';
 import { IconButton } from './UI';
+import { NavGlyph } from './NavGlyph';
 import logo from '../../../resources/logo.svg';
 
 const navigation = [
@@ -197,7 +198,7 @@ export function Shell(props: Props) {
     return () => window.removeEventListener('keydown', handler);
   }, [locked, search, onPage]);
   useEffect(() => localStorage.setItem('mini', String(mini)), [mini]);
-  const item = ([key, label, Icon]: (typeof navigation)[number]) => (
+  const item = ([key, label]: (typeof navigation)[number]) => (
     <button
       key={key}
       title={label}
@@ -206,7 +207,7 @@ export function Shell(props: Props) {
       onClick={() => onPage(key)}
       className="nav-item"
     >
-      <Icon size={19} />
+      <NavGlyph name={key} />
       <span>{label}</span>
       {key === 'accounts' && <small>{snapshot.accounts.length}</small>}
     </button>

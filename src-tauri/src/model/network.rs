@@ -88,6 +88,8 @@ pub struct NetworkProbeResult {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkHistoryEntry {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_latency_ms: Option<u64>,
     pub at: String,
     pub cause: String,
     pub severity: String,
@@ -113,6 +115,14 @@ pub struct NetworkHistoryBucket {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkHistorySummary {
+    #[serde(default)]
+    pub latency_p50_ms: Option<u64>,
+    #[serde(default)]
+    pub latency_p95_ms: Option<u64>,
+    #[serde(default)]
+    pub consecutive_failures: u32,
+    #[serde(default)]
+    pub latency_samples: u32,
     pub window_minutes: u32,
     pub total: u32,
     pub ok_rate: f64,

@@ -105,7 +105,7 @@ pub(super) async fn run_network_guard(app: &AppHandle, state: &AppState, now: i6
             return;
         }
         let codex_running = state.maintenance.monitor.lock().unwrap().codex_running;
-        if !codex_running {
+        if !codex_running || crate::continuation::busy() {
             return;
         }
         let reconnect = crate::diagnostics::read_reconnect(&state.data_dir);
@@ -116,7 +116,7 @@ pub(super) async fn run_network_guard(app: &AppHandle, state: &AppState, now: i6
                 .last_at
                 .as_deref()
                 .and_then(|value| util::parse_iso_ms(Some(value)))
-                .is_some_and(|at| now - at <= 10 * 60_000);
+                .is_some_and(|at| (0..=10 * 60_000).contains(&(now - at)));
 
         let should_repair = state
             .maintenance
@@ -131,7 +131,7 @@ pub(super) async fn run_network_guard(app: &AppHandle, state: &AppState, now: i6
         let app_handle = app.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             let state = app_handle.state::<AppState>();
-            let _operation = state.maintenance.operation()?;
+            let _operation = state.maintenance.begin_switch()?;
             service::repair_codex_network_inner(&state)
         })
         .await

@@ -100,3 +100,26 @@ fn the_fast_lane_only_applies_when_live_refresh_is_enabled() {
     settings.live_refresh_secs = 0;
     assert_eq!(effective_interval(&settings, true), 300);
 }
+
+#[test]
+fn automatic_switch_requires_recent_readings_and_a_still_low_source() {
+    let mut current = account("a", 2.);
+    let mut backup = account("b", 98.);
+    let now = crate::util::now_ms();
+    let mut settings = Settings {
+        auto_switch_on_low_quota: true,
+        auto_switch_threshold: 5.,
+        ..Default::default()
+    };
+    let eligible = super::auto_eligible;
+    backup.last_synced_at = Some(crate::util::date_from_ms(now));
+    assert!(!eligible(&current, &backup, &settings, now));
+    current.last_synced_at = backup.last_synced_at.clone();
+    assert!(eligible(&current, &backup, &settings, now));
+    assert!(!eligible(&current, &backup, &settings, now + 90_001));
+    settings.auto_switch_on_low_quota = false;
+    assert!(!eligible(&current, &backup, &settings, now));
+    settings.auto_switch_on_low_quota = true;
+    current.quota = account("a", 99.).quota;
+    assert!(!eligible(&current, &backup, &settings, now));
+}

@@ -18,6 +18,7 @@ mod scheduler;
 mod tests;
 
 pub use monitor::*;
+pub(crate) use quota_guard::auto_eligible;
 pub use refresh_jobs::{preflight, refresh_accounts, switch};
 pub use scheduler::start;
 
@@ -45,6 +46,7 @@ struct MonitorState {
     rollout_signature: u64,
     last_activity_ms: i64,
     last_monitor_emit: i64,
+    last_guard_check: i64,
     durations: Vec<u64>,
     low_notify: HashMap<String, i64>,
     network: network::GuardState,
@@ -107,6 +109,12 @@ impl Maintenance {
         self.gate
             .try_read()
             .map_err(|_| "正在切换账户，请稍候。".into())
+    }
+
+    pub async fn wait_for_switch(&self) -> Result<RwLockWriteGuard<'_, ()>, String> {
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.gate.write())
+            .await
+            .map_err(|_| "同步尚未完成，请稍后重试。".into())
     }
 
     pub fn begin_switch(&self) -> Result<RwLockWriteGuard<'_, ()>, String> {
