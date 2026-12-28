@@ -91,6 +91,9 @@ pub async fn resume_action(
         .clone()
         .filter(|p| p.id == id && !matches!(p.status.as_str(), "dismissed" | "resumed"))
         .ok_or("续接记录已失效。")?;
+    if matches!(point.status.as_str(), "queued" | "executing") {
+        return Err("自动续接中，请先在设置中关闭。".into());
+    }
     let mut prompt = None;
     match action.as_str() {
         "resume" => prompt = Some(point.prompt),

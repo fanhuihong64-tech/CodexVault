@@ -13,6 +13,7 @@ pub async fn update_settings(
     state: tauri::State<'_, AppState>,
     patch: Value,
 ) -> Result<VaultSnapshot, String> {
+    let _operation = state.maintenance.operation()?;
     let mut store = state.store.lock().unwrap();
     store.update_settings(&patch)?;
     let snapshot = snapshot_from_store(&store);

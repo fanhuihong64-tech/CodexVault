@@ -51,7 +51,16 @@ pub struct TaskCheckpoint {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct ContextSeal {
+    pub bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct ResumePoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_seal: Option<ContextSeal>,
     pub id: String,
     pub created_at: String,
     pub status: String,

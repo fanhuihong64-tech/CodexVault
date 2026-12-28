@@ -24,7 +24,7 @@ fn read_head(path: &Path, max_bytes: u64) -> String {
     String::from_utf8_lossy(&buf).to_string()
 }
 
-pub(super) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<(String, bool)> {
+pub(crate) fn read_tail(path: &Path, max_bytes: u64) -> std::io::Result<(String, bool)> {
     let mut file = fs::File::open(path)?;
     let size = file.metadata()?.len();
     let truncated = size > max_bytes;

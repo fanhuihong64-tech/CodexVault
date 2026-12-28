@@ -1,7 +1,13 @@
-//! Auto-reopen never submits a turn. Explicit continuation has a separate gate.
+//! Three independent actions: navigate, confirm a read-only turn, or execute a scoped handoff.
+mod unattended;
+mod worker;
+pub(crate) use unattended::{allows, dispatch, exhausted, prepare, project};
+mod context;
+mod evidence;
 mod followup;
 use crate::model::ResumePoint;
 use crate::model::StoredAccount;
+pub(crate) use evidence::failure_time;
 pub(crate) use followup::continue_once;
 
 pub(crate) fn busy() -> bool {
@@ -24,6 +30,16 @@ pub(crate) fn turn_active(tail: &str, truncated: bool, age_ms: i64) -> bool {
             .and_then(|kind| kind.as_str())
         {
             Some("task_complete" | "turn_complete" | "turn_aborted" | "task_cancelled") => {
+                return false
+            }
+            Some("error")
+                if event
+                    .pointer("/payload/codex_error_info")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| {
+                        matches!(s, "usage_limit_exceeded" | "usageLimitExceeded")
+                    }) =>
+            {
                 return false
             }
             Some("task_started" | "turn_started" | "user_message") => return true,
@@ -139,4 +155,21 @@ mod tests {
         assert!(turn_active("partial", true, 50000));
         assert!(!turn_active("partial", false, 50000));
     }
+}
+
+#[tauri::command]
+pub async fn pick_project(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("选择允许自动续接的项目目录")
+        .pick_folder(move |path| {
+            let _ = tx.send(path);
+        });
+    let Some(path) = rx.await.map_err(|_| "已取消选择。")? else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|_| "无法读取目录。")?;
+    project(&path.to_string_lossy()).map(Some)
 }

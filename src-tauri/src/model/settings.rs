@@ -4,6 +4,8 @@ use serde::Serialize;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unattended: Option<Unattended>,
     #[serde(default = "default_refresh")]
     pub refresh_interval_min: u32,
     #[serde(default)]
@@ -63,6 +65,7 @@ fn default_theme() -> String {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            unattended: None,
             refresh_interval_min: 5,
             launch_at_login: false,
             close_to_tray: true,
@@ -80,4 +83,13 @@ impl Default for Settings {
             theme: "light".into(),
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Unattended {
+    pub project: String,
+    pub accounts: Vec<String>,
+    #[serde(default)]
+    pub since: i64,
 }

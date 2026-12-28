@@ -1,3 +1,4 @@
+import { Unattended } from '../components/Unattended';
 import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -436,26 +437,37 @@ export function SettingsPage({
                 onChange={(v) => onUpdate({ lowQuotaNotify: v })}
                 disabled={saving}
               />
-              <Toggle
-                label="低额度时自动切换"
-                hint="自动刷新时检查额度。检测到任务运行中将暂缓切换。"
-                checked={s.autoSwitchOnLowQuota}
-                onChange={(v) => onUpdate({ autoSwitchOnLowQuota: v })}
-                disabled={saving}
-              />
+              {!s.unattended && (
+                <Toggle
+                  label="低额度时自动切换"
+                  hint="自动刷新时检查额度。检测到任务运行中将暂缓切换。"
+                  checked={s.autoSwitchOnLowQuota}
+                  onChange={(v) => onUpdate({ autoSwitchOnLowQuota: v })}
+                  disabled={saving}
+                />
+              )}
               <Toggle
                 label="切换后尝试打开原会话"
-                hint="核实登录和会话后打开。因额度中断时，可在总览确认只读续接。"
+                hint={
+                  s.unattended
+                    ? '无人值守完成一轮后，在桌面打开原会话。'
+                    : '核实登录和会话后打开。因额度中断时，可在总览确认只读续接。'
+                }
                 checked={!!s.reopenThreadAfterSwitch}
                 onChange={(v) => onUpdate({ reopenThreadAfterSwitch: v })}
                 disabled={saving}
               />
             </div>
+            <Unattended snapshot={snapshot} saving={saving} update={onUpdate} />
             {s.autoSwitchOnLowQuota ? (
               <div className="settings-field settings-field--row">
                 <div className="settings-field__label">
-                  <strong>自动切换阈值</strong>
-                  <span>留出安全余量，低于该值才会触发切换。</span>
+                  <strong>{s.unattended ? '备用账户最低余量' : '自动切换阈值'}</strong>
+                  <span>
+                    {s.unattended
+                      ? '当前账户耗尽后，只选择各窗口余量均高于此值的账户。'
+                      : '留出安全余量，低于该值才会触发切换。'}
+                  </span>
                 </div>
                 <Threshold
                   label="自动切换阈值"

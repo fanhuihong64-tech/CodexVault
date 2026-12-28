@@ -174,6 +174,18 @@ try {
   await page.locator('html[data-theme=light]').waitFor();
   await click('额度');
   await shot('limits');
+  await page.getByText('已完成一轮只读分析', { exact: true }).waitFor({ state: 'hidden', timeout: 7000 });
+  const unattended = page.getByRole('switch', { name: '无人值守续接' });
+  await unattended.click();
+  assert.equal(await button('授权并开启').isDisabled(), true);
+  await click('选择项目文件夹');
+  await page.locator('.auto-list input:enabled').first().check();
+  await shot('authorize');
+  await click('授权并开启');
+  await page.locator('.autopilot[data-on=true]').waitFor();
+  await shot('armed');
+  await unattended.click();
+  await page.locator('.autopilot[data-on=false]').waitFor();
   await click('自动维护');
   await shot('maintenance');
   await click('备份与恢复');

@@ -125,6 +125,7 @@ export const tauri = {
   backupSnapshots: () => invoke<BackupSnapshotInfo[]>('backup_snapshots'),
   backupRestoreSnapshot: (name: string) => invoke<BackupImportResult>('backup_restore_snapshot', { name }),
   syncLogin: (accountId: string) => invoke<AddResult | null>('sync_login', { accountId }),
+  pickProject: () => invoke<string | null>('pick_project'),
   resumeAction: (id: string, action: ResumeAction) =>
     invoke<{ snapshot: VaultSnapshot; prompt?: string }>('resume_action', { id, action }),
   updateSettings: (patch: Partial<Settings>) => invoke<VaultSnapshot>('update_settings', { patch }),

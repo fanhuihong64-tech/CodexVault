@@ -133,7 +133,7 @@ let mockSnapshot: VaultSnapshot = {
   meta: {
     dataDir: 'C:\\Users\\Demo\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.5.3',
+    appVersion: '2.6.0',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Demo\\.codex',
     history: {
@@ -746,6 +746,8 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         path: `C:\\Users\\Demo\\AppData\\Roaming\\CodexVault\\backups\\${fileName}`,
       } as BackupExportResult as T;
     }
+    case 'pick_project':
+      return 'E:\\GitHub\\CodexVault' as T;
     case 'backup_pick_file':
       return '{"format":"codexvault-backup","version":1}' as T;
     case 'backup_import':

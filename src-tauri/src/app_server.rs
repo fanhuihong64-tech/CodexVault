@@ -131,18 +131,11 @@ fn extract(report: &mut Report, id: usize, v: &Value) {
     }
 }
 
-// One bounded transport for live discovery and read-only checkpoint validation.
-// Method names are defined in Rust. The webview cannot submit arbitrary RPC.
-async fn read_batch<const N: usize>(
-    core: &Path,
-    calls: [(&str, Value); N],
-    deadline: u64,
-) -> Result<[Option<Value>; N], String> {
+pub(crate) fn launch(core: &Path) -> Result<tokio::process::Child, String> {
     let mut cmd = Command::new(core);
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
-    let mut child = cmd
-        .args(["app-server", "--listen", "stdio://"])
+    cmd.args(["app-server", "--listen", "stdio://"])
         .current_dir(std::env::temp_dir())
         .env("CODEX_HOME", crate::codex_home::resolve_shared_codex_home())
         .stdin(Stdio::piped())
@@ -150,7 +143,17 @@ async fn read_batch<const N: usize>(
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .map_err(|_| "无法启动 Codex App Server")?;
+        .map_err(|_| "无法启动 Codex App Server".to_string())
+}
+
+// One bounded transport for live discovery and read-only checkpoint validation.
+// Method names are defined in Rust. The webview cannot submit arbitrary RPC.
+async fn read_batch<const N: usize>(
+    core: &Path,
+    calls: [(&str, Value); N],
+    deadline: u64,
+) -> Result<[Option<Value>; N], String> {
+    let mut child = launch(core)?;
     let mut writer = child.stdin.take().ok_or("无法连接 Codex")?;
     let mut lines = BufReader::new(
         child
@@ -244,10 +247,11 @@ pub(crate) struct ThreadCheck {
     pub login_matches: bool,
     pub cwd: Option<String>,
     pub quota_failure: bool,
+    pub ended: Option<i64>,
     pub turn: Option<String>,
 }
 
-fn inspect_replies(
+pub(crate) fn inspect_replies(
     [account, thread, turns]: [Option<Value>; 3],
     id: &str,
     email: Option<&str>,
@@ -288,7 +292,21 @@ fn inspect_replies(
         .and_then(|t| t["id"].as_str())
         .filter(|id| !id.is_empty())
         .map(str::to_owned);
+    let from_log = if readable && login_matches && !quota_failure {
+        latest
+            .zip(thread.as_ref())
+            .and_then(|(turn, r)| crate::continuation::failure_time(&r["thread"], turn))
+    } else {
+        None
+    };
+    let quota_failure = quota_failure || from_log.is_some();
+    let ended = from_log.or_else(|| {
+        latest
+            .and_then(|t| util::parse_time_to_iso(t.get("completedAt")))
+            .and_then(|v| util::parse_iso_ms(Some(&v)))
+    });
     ThreadCheck {
+        ended,
         cwd,
         readable,
         login_matches,

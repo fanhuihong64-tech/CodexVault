@@ -1,6 +1,6 @@
 <img src="resources/logo.svg" alt="" width="64">
 
-# CodexVault 2.5.3
+# CodexVault 2.6.0
 
 Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看当前账户、各时间窗口的剩余额度、下次重置时间和最近的 Token 用量。
 
@@ -8,7 +8,19 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 
 [极光主题与任务断点](docs/screenshots/aurora.png) · [深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [单账户用量](docs/screenshots/account-usage.png) · [深色指标卡](docs/screenshots/metrics-dark.png) · [网络监测](docs/screenshots/network.png) · [Codex 实时查询](docs/screenshots/live.png)
 
-## 2.5.3 更新
+## 2.6.0 · 无人值守续接
+
+在「设置 → 额度 → 无人值守续接」选择一个可信的本地项目目录，勾选当前账户和允许接力的备用账户，点击「授权并开启」。默认关闭。请只选择有权访问原会话和项目的账户，续接会在新账户下使用原会话上下文并消耗 Token。授权保存在本机，导入备份不会自动授予命令执行权限。
+
+![无人值守项目与账户授权，演示数据](docs/screenshots/authorize.png)
+
+- 启用时会开启自动切换。如果两种刷新都已关闭，会启用每 5 分钟刷新。无人值守期间只在当前账户额度耗尽后换号，阈值用于筛选备用账户。关闭此开关也会停止自动切换，并对正在执行的自动轮次请求中断。已执行的操作无法自动撤销。
+- 只处理授权后、最近一小时内的额度中断。最近一个未归档的主会话必须匹配已选目录，并且最后一轮有明确的额度错误。手动中止、低余额、网络故障和手动换号都不会自动发送指令。请保持 CodexVault 运行，电脑休眠期间无法执行任务。
+- 换号前核对双方额度、原会话与工具调用结果。换号后使用 [Codex App Server](https://developers.openai.com/codex/app-server/) 的 `thread/resume` 恢复指定会话，再次检查身份、目录、轮次、权限和原始日志内容。符合条件时使用 `turn/start` 发起一轮续接。任务在项目写入沙箱中执行，可改代码或运行本地命令，禁用沙箱网络，不批准额外权限。需要本机 Codex 的工作区写入支持。权限、模型可用性、上下文压缩和运行结果仍取决于 Codex。
+- 本机 `handoffs.sqlite` 记录已认领的会话与中断轮次。在发出指令前先持久化去重记录。出现不确定的结果或执行中崩溃时不会自动重发。缺失工具结果、记录变化、超出处理上限或超过 6 小时会暂停或请求停止。请在总览打开原会话核对，确认后再忽略断点。不要删除去重数据库。
+- 防重范围是同一中断轮次的提交。应用无法保证任意命令的外部副作用恰好一次，也不能恢复从未写入磁盘的内容。自动续接完成一轮并不代表原任务已经全部完成。涉及支付、发布或其他不可逆操作的任务请保持人工监督。
+
+## 额度与普通切换
 
 - 总览、账户库、账户详情和 Codex 实时查询显示每个额度窗口的重置倒计时。5 小时窗口显示时分秒，周窗口超过一天时另显示天数。总览圆环表示剩余时间，横条表示剩余额度。悬停查看重置日期和时间。可在「设置 → 外观」选用极光主题。
 - 倒计时使用服务端给出的重置时间，页面恢复可见时重新校时。到点后先显示「等待更新」，不会自行补满额度。已启用自动同步的账户会在重置后安排一次刷新，仍遵循最短刷新间隔和失败退避。手动模式请点击刷新。
@@ -31,8 +43,8 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 
 ## 安装与升级
 
-1. 已经在使用 CodexVault 时，先从旧版导出加密备份，另存备份文件和口令。右键系统托盘图标并选择「退出 CodexVault」。关闭窗口可能只会隐藏到托盘。
-2. 运行 `CodexVault-Tauri-Setup-2.5.3-x64.exe` 安装到当前 Windows 用户，或直接运行 `CodexVault-Tauri-Portable-2.5.3-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
+1. 升级前建议导出加密备份。等任务结束后从系统托盘退出 CodexVault。无需卸载旧版。
+2. 运行 `CodexVault-Tauri-Setup-2.6.0-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。遇到程序正在运行的提示时，退出托盘应用后重试。也可直接运行 `CodexVault-Tauri-Portable-2.6.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
 3. 第一次使用时，选择「扫描本机登录」并核对要导入的账户。换机时在「设置 → 备份与恢复」导入 `.cvault` 文件。便携版只免去安装步骤，凭证仍留在 Windows 用户目录。
 4. 先在「账户库」检查登录状态和额度，再确认切换。切换可能关闭并重新启动 Codex，请提前保存正在进行的工作。
 
@@ -77,10 +89,11 @@ npm run ui:build
 node scripts/check-production.mjs
 ~~~
 
-可选的集成测试使用本机 Codex 安装和当前登录，可能联网。最后一条命令生成安装版、便携版和 SHA-256 校验清单，输出到 `dist`。
+可选的 Rust 集成测试使用本机 Codex 安装和当前登录，可能联网。下方的 Node.js 脚本在临时 CODEX_HOME 下连接本机 App Server 和回环地址上的模拟服务，验证原会话、新一轮、沙箱文件写入和读回。该测试使用 Windows 版内置 CLI，不调用付费模型。最后一条命令生成安装版、便携版和 SHA-256 校验清单，输出到 `dist`。
 
 ~~~powershell
 cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture
+node scripts/check-handoff.mjs
 npm run dist:win
 ~~~
 

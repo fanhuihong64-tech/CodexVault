@@ -53,6 +53,12 @@ pub(crate) fn auto_eligible(
     let threshold = settings.auto_switch_threshold;
     settings.auto_switch_on_low_quota
         && current.auth_mode == "oauth"
+        && settings.unattended.as_ref().is_none_or(|plan| {
+            crate::continuation::allows(plan, &current.id, &candidate.id)
+                && crate::continuation::exhausted(current)
+                && current.status == "ok"
+                && fresh_quota(current, now)
+        })
         && (account_needs_relogin(current)
             || (current.status == "ok"
                 && fresh_quota(current, now)
@@ -107,6 +113,22 @@ pub(super) async fn enforce_quota_guard(
             store.accounts.clone(),
         )
     };
+    if settings.unattended.is_some()
+        && state
+            .store
+            .lock()
+            .unwrap()
+            .resume_point
+            .as_ref()
+            .is_some_and(|p| {
+                matches!(
+                    p.status.as_str(),
+                    "queued" | "executing" | "uncertain" | "held"
+                )
+            })
+    {
+        return None;
+    }
     if !settings.auto_switch_on_low_quota {
         return None;
     }
@@ -123,6 +145,9 @@ pub(super) async fn enforce_quota_guard(
     }
     let threshold = settings.auto_switch_threshold;
     let invalid = account_needs_relogin(current);
+    if settings.unattended.is_some() && (invalid || !crate::continuation::exhausted(current)) {
+        return None;
+    }
     let windows = if invalid {
         Vec::new()
     } else {
@@ -154,7 +179,35 @@ pub(super) async fn enforce_quota_guard(
         }
     }
     let from_name = service::display_name(current);
-    let candidates = ranked_backups(&accounts, &active_id, threshold, now);
+    if let Some(plan) = &settings.unattended {
+        let task = crate::codex_home::read_task_checkpoint(
+            &crate::codex_home::resolve_shared_codex_home(),
+            0,
+            0,
+        );
+        if task.cwd.as_ref() != Some(&plan.project)
+            || task.source != "sqlite"
+            || !plan.accounts.contains(&active_id)
+        {
+            return None;
+        }
+    }
+    let mut candidates = ranked_backups(&accounts, &active_id, threshold, now);
+    if let Some(plan) = &settings.unattended {
+        candidates.retain(|a| crate::continuation::allows(plan, &active_id, &a.id));
+        // A manually refreshed active account may be the only one with a recent
+        // sample. Revalidate stale/unknown backups too, even if the old reading was zero.
+        for a in &accounts {
+            if crate::continuation::allows(plan, &active_id, &a.id)
+                && a.auth_mode == "oauth"
+                && !account_needs_relogin(a)
+                && !fresh_quota(a, now)
+                && !candidates.iter().any(|c| c.id == a.id)
+            {
+                candidates.push(a);
+            }
+        }
+    }
     if candidates.is_empty() {
         let detail = if invalid {
             "当前账户需要重新登录，且没有满足条件的备用账户。".to_string()
@@ -184,7 +237,13 @@ pub(super) async fn enforce_quota_guard(
         });
     }
     // A cached quota alone is insufficient for an unattended switch.
-    if !invalid && !fresh_quota(current, now) {
+    if settings.unattended.is_some() {
+        strict_refresh(state, &active_id).await?;
+        let store = state.store.lock().unwrap();
+        if !crate::continuation::exhausted(&store.get_account(&active_id)?) {
+            return None;
+        }
+    } else if !invalid && !fresh_quota(current, now) {
         super::refresh_jobs::preflight(state, &active_id)
             .await
             .ok()?;
@@ -193,7 +252,11 @@ pub(super) async fn enforce_quota_guard(
     // before giving up. Never retry a switch after process or file changes started.
     let mut ready = None;
     for backup in candidates.into_iter().take(3) {
-        if !fresh_quota(backup, util::now_ms())
+        if settings.unattended.is_some() {
+            if strict_refresh(state, &backup.id).await.is_none() {
+                continue;
+            }
+        } else if !fresh_quota(backup, util::now_ms())
             && super::refresh_jobs::preflight(state, &backup.id)
                 .await
                 .is_err()
@@ -224,7 +287,12 @@ pub(super) async fn enforce_quota_guard(
     };
     let to_name = service::display_name(&backup);
     let checked = backup.last_synced_at.clone()?;
-    match switching::switch(app, &backup.id, &checked, Some(&active_id), "auto-quota").await {
+    let reason = if settings.unattended.is_some() {
+        "auto-work"
+    } else {
+        "auto-quota"
+    };
+    match switching::switch(app, &backup.id, &checked, Some(&active_id), reason).await {
         Ok(result) => {
             *state.maintenance.last_auto_switch.lock().unwrap() = Some(AutoSwitchMemory {
                 at_ms: util::now_ms(),
@@ -326,4 +394,13 @@ pub(super) fn maybe_notify_low_quota(app: &AppHandle, state: &AppState) {
             at: util::now_iso(),
         },
     );
+}
+
+// Auth-only fallback is suitable for a manual switch, never for unattended work.
+async fn strict_refresh(state: &AppState, id: &str) -> Option<()> {
+    let _guard = state.maintenance.operation().ok()?;
+    state.maintenance.touch(id, util::now_ms());
+    crate::refresh::refresh_locked(state, id, crate::refresh::Mode::Preflight)
+        .await
+        .ok()
 }

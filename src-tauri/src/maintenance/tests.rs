@@ -147,3 +147,29 @@ fn fresh_backup_beats_stale_high_balance() {
     let accounts = [account("stale", 99.), fresh];
     assert_eq!(ranked_backups(&accounts, "active", 5., now)[0].id, "fresh");
 }
+
+#[test]
+fn unattended_only_switches_on_exhaustion_within_granted_accounts() {
+    let now = crate::util::now_ms();
+    let mut s = Settings {
+        auto_switch_on_low_quota: true,
+        auto_switch_threshold: 15.,
+        unattended: Some(crate::model::Unattended {
+            project: "repo".into(),
+            accounts: vec!["a".into(), "b".into()],
+            since: now,
+        }),
+        ..Default::default()
+    };
+    let fresh = |id: &str, value: f64| StoredAccount {
+        last_synced_at: Some(crate::util::date_from_ms(now)),
+        ..account(id, value)
+    };
+    let can = super::auto_eligible;
+    assert!(!can(&fresh("a", 3.), &fresh("b", 55.), &s, now));
+    assert!(can(&fresh("a", 0.), &fresh("b", 55.), &s, now));
+    assert!(!can(&fresh("a", 0.), &fresh("other", 99.), &s, now));
+    assert!(!can(&fresh("a", 0.), &fresh("b", 15.), &s, now));
+    s.auto_switch_on_low_quota = false;
+    assert!(!can(&fresh("a", 0.), &fresh("b", 88.), &s, now));
+}

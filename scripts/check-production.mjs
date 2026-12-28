@@ -30,7 +30,7 @@ try {
     const handlers = {};
     const base = {
       revision: 1,
-      meta: { appVersion: '2.5.3', dataDir: 'fixture', encryptionAvailable: true },
+      meta: { appVersion: '2.6.0', dataDir: 'fixture', encryptionAvailable: true },
       settings: { theme: 'light', lowQuotaThreshold: 20 },
       accounts: [],
     };

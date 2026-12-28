@@ -20,24 +20,31 @@ export function Continuation({
   const age = at - Date.parse(point.createdAt);
   const canRun = matches && point.status === 'opened' && point.interruptedTurn && age >= 0 && age <= 3600000;
   const title = point.task.title || '上次任务';
+  const inFlight = ['executing', 'queued'].includes(point.status);
+  const states: Record<string, string> = {
+    continued: '已完成一轮只读分析',
+    unconfirmed: '结果待核对 · 不会重试',
+    opened: '已请求打开原会话',
+    executing: '无人值守 · 正在继续原任务',
+    queued: '正在核验原会话与项目',
+    finished: '自动续接已完成一轮',
+    interrupted: '再次耗尽额度 · 等待可用账户',
+    uncertain: '结果待核对 · 不会重发',
+    held: '续接已暂停 · 请核对会话与写入权限',
+  };
   const status = busy
     ? '正在处理断点…'
     : !matches
       ? '请核对当前登录'
       : canRun
         ? '上轮因额度中断'
-        : point.status === 'continued'
-          ? '已完成一轮只读分析'
-          : point.status === 'unconfirmed'
-            ? '结果待核对 · 不会重试'
-            : point.status === 'opened'
-              ? '已请求打开原会话'
-              : '已保存任务断点';
-  const Icon = busy ? LoaderCircle : point.status === 'continued' ? Check : Workflow;
+        : states[point.status] || '已保存任务断点';
+  const Icon =
+    busy || inFlight ? LoaderCircle : ['continued', 'finished'].includes(point.status) ? Check : Workflow;
   return (
     <section className="continuation" aria-label="任务续接">
       <div className="resume-glyph">
-        <Icon size={19} className={busy ? 'spin' : ''} />
+        <Icon size={19} className={busy || inFlight ? 'spin' : ''} />
       </div>
       <div className="resume-caption">
         <b className="ellipsis" title={title}>
@@ -48,21 +55,21 @@ export function Continuation({
         </span>
       </div>
       {canRun && (
-        <button className="btn btn--sm btn--primary" disabled={busy} onClick={() => ask(true)}>
+        <button className="btn btn--sm btn--primary" disabled={busy || inFlight} onClick={() => ask(true)}>
           <Play size={13} />
           只读续接
         </button>
       )}
       {point.task.threadId && matches && (
-        <button className="btn btn--sm" disabled={busy} onClick={() => resume(point, 'open')}>
+        <button className="btn btn--sm" disabled={busy || inFlight} onClick={() => resume(point, 'open')}>
           <ArrowUpRight size={14} />
           打开会话
         </button>
       )}
-      <IconButton label="复制续接指令" disabled={busy} onClick={() => resume(point, 'resume')}>
+      <IconButton label="复制续接指令" disabled={busy || inFlight} onClick={() => resume(point, 'resume')}>
         <Copy size={15} />
       </IconButton>
-      <IconButton label="忽略续接" disabled={busy} onClick={() => resume(point, 'dismiss')}>
+      <IconButton label="忽略续接" disabled={busy || inFlight} onClick={() => resume(point, 'dismiss')}>
         <X size={15} />
       </IconButton>
       <Modal

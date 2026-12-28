@@ -34,6 +34,14 @@ impl AppState {
         let _ = fs::create_dir_all(data_dir.join("logs"));
         let mut store = VaultStore::new(&data_dir);
         store.load();
+        if let Some(mut point) = store
+            .resume_point
+            .clone()
+            .filter(|p| p.status == "executing")
+        {
+            point.status = "uncertain".into();
+            let _ = store.set_resume_point(Some(point));
+        }
         let capabilities = CodexCapabilities {
             env_proxy_required: true,
             source: "pending".into(),

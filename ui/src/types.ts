@@ -74,6 +74,7 @@ export interface AccountView {
 }
 
 export interface Settings {
+  unattended?: { project: string; accounts: string[]; since?: number } | null;
   refreshIntervalMin: number;
   launchAtLogin: boolean;
   closeToTray: boolean;

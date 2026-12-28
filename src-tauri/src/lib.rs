@@ -151,6 +151,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             service::get_snapshot,
+            continuation::pick_project,
             integration::codex_inventory,
             app_server::codex_live,
             maintenance::monitor_status,

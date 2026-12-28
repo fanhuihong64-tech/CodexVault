@@ -46,6 +46,10 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         emit_monitor(app, state, false);
         return;
     }
+    if crate::continuation::dispatch(app, state) {
+        emit_monitor(app, state, false);
+        return;
+    }
     maybe_notify_low_quota(app, state);
     run_network_guard(app, state, now).await;
 

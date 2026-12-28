@@ -50,6 +50,10 @@ impl VaultStore {
                     .ok_or("实时监测间隔无效。")?
                     as u32;
             }
+            "unattended" => {
+                settings.unattended =
+                    serde_json::from_value(value.clone()).map_err(|_| "无人值守配置无效。")?
+            }
             "theme" => match value.as_str() {
                 Some(theme @ ("system" | "light" | "dark" | "aurora")) => {
                     settings.theme = theme.to_owned()
@@ -75,6 +79,36 @@ impl VaultStore {
         let mut next = self.settings.clone();
         for (key, value) in patch.as_object().ok_or("设置内容无效。")? {
             Self::apply_setting(&mut next, key, value)?;
+        }
+        if let Some(plan) = next.unattended.as_mut() {
+            if patch.get("unattended").is_some() {
+                plan.since = crate::util::now_ms();
+                plan.project = crate::continuation::project(&plan.project)?;
+                plan.accounts.sort();
+                plan.accounts.dedup();
+                if plan.accounts.len() < 2
+                    || !plan.accounts.iter().all(|id| {
+                        self.accounts
+                            .iter()
+                            .any(|a| a.id == *id && a.auth_mode == "oauth")
+                    })
+                    || !self
+                        .active_account_id
+                        .as_ref()
+                        .is_some_and(|id| plan.accounts.contains(id))
+                {
+                    return Err("请选择当前账户和至少一个可授权的备用账户。".into());
+                }
+                if !next.auto_switch_on_low_quota
+                    || next.refresh_interval_min == 0 && next.live_refresh_secs == 0
+                {
+                    return Err("无人值守需要自动切换和自动刷新。".into());
+                }
+            } else if !next.auto_switch_on_low_quota
+                || next.refresh_interval_min == 0 && next.live_refresh_secs == 0
+            {
+                next.unattended = None;
+            }
         }
         let mut vault = self.pending()?;
         vault.settings = &next;

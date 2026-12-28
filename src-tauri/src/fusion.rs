@@ -18,6 +18,7 @@ use crate::{
 };
 pub use cache::{rollout_signature, FusionCache};
 pub use overview::overview;
+pub(crate) use parser::read_tail;
 pub use quota_sync::sync_quota;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;

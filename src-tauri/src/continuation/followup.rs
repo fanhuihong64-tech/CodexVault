@@ -122,6 +122,7 @@ pub(crate) async fn continue_once(state: &AppState, point: &ResumePoint) -> Resu
         {
             return Err("账户或断点已变化。".into());
         }
+        super::unattended::claim(&state.data_dir, point)?;
         store.set_resume_point(Some(next.clone()))?;
     }
     if run(&core, dir, id).await {
@@ -153,6 +154,7 @@ mod tests {
         p.task.source = "sqlite".into();
         p.task.cwd = Some("project".into());
         let mut check = crate::app_server::ThreadCheck {
+            ended: None,
             cwd: p.task.cwd.clone(),
             login_matches: true,
             readable: true,

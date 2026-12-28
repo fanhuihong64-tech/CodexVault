@@ -97,6 +97,16 @@ pub async fn switch(
     } else {
         state.maintenance.begin_switch()?
     };
+    if state
+        .store
+        .lock()
+        .unwrap()
+        .resume_point
+        .as_ref()
+        .is_some_and(|p| matches!(p.status.as_str(), "queued" | "executing"))
+    {
+        return Err("任务正在续接，暂时无法切换账户。".into());
+    }
     let now = util::now_iso();
     let mut stages = stage_template();
     #[allow(unused_assignments)]
@@ -176,12 +186,18 @@ pub async fn switch(
         let _ = crate::backup::write_local_snapshot(&state);
         let auth_path = codex_home::resolve_shared_auth_path();
         let current_raw = read_login(&auth_path)?;
-        if reason == "auto-quota" {
+        if reason != "manual" {
             let store = state.store.lock().unwrap();
             let source = from_id
                 .and_then(|id| store.get_account(id))
                 .ok_or("未找到原账户，已暂停自动切换。")?;
-            if !crate::maintenance::auto_eligible(&source, &target, &store.settings, util::now_ms())
+            if (reason == "auto-work") != store.settings.unattended.is_some()
+                || !crate::maintenance::auto_eligible(
+                    &source,
+                    &target,
+                    &store.settings,
+                    util::now_ms(),
+                )
                 || !current_raw
                     .as_deref()
                     .is_some_and(|raw| matches_login(raw, &source))
@@ -227,6 +243,18 @@ pub async fn switch(
             history_before.summary.session_files,
             history_before.summary.archived_files,
         );
+        let (interrupted_turn, context_seal) = if reason == "auto-work" {
+            let (turn, seal) = crate::continuation::prepare(
+                &state,
+                &task,
+                from_id.unwrap_or_default(),
+                account_id,
+            )
+            .await?;
+            (Some(turn), Some(seal))
+        } else {
+            (None, None)
+        };
         let task_title = if task.title.trim().is_empty() {
             "继续上次 Codex 会话".to_string()
         } else {
@@ -255,7 +283,7 @@ pub async fn switch(
             "running",
             Some("检查 Codex 进程".into()),
         );
-        if reason == "auto-quota" && crate::continuation::busy() {
+        if reason != "manual" && crate::continuation::busy() {
             return Err("检测到任务进行中，已推迟自动切换。".into());
         }
         if read_login(&auth_path)? != current_raw {
@@ -370,10 +398,16 @@ pub async fn switch(
             &to_name,
         );
         let mut resume = ResumePoint {
-            interrupted_turn: None,
+            interrupted_turn,
+            context_seal,
             id: util::new_uuid(),
             created_at: now.clone(),
-            status: "pending".into(),
+            status: if reason == "auto-work" {
+                "queued"
+            } else {
+                "pending"
+            }
+            .into(),
             from_account_id: from_id.map(str::to_string),
             from_account_name: from_name.clone(),
             to_account_id: latest.id.clone(),
@@ -484,7 +518,7 @@ pub async fn switch(
             .unwrap()
             .settings
             .reopen_thread_after_switch;
-        if reopen && relaunched {
+        if reopen && relaunched && reason != "auto-work" {
             if !runtime.auth_matches_active
                 || !runtime.codex_process_running
                 || !runtime.token_usable
