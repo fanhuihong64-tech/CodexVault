@@ -52,6 +52,8 @@ Var NoLinks
 !insertmacro MUI_LANGUAGE "{{this}}"
 {{/each}}
 
+LangString WaitingForExit 2052 "正在等待 CodexVault 安全退出，随后自动覆盖安装…"
+LangString WaitingForExit 1033 "Waiting for CodexVault to exit safely before updating..."
 LangString CloseFirst 2052 "请先在托盘退出 CodexVault，再点「重试」。请等待正在执行的任务结束。"
 LangString CloseFirst 1033 "Wait for active tasks and quit CodexVault from the tray, then retry."
 LangString Newer 2052 "已安装更新的版本，已取消覆盖。"
@@ -120,7 +122,6 @@ FunctionEnd
 !macroend
 
 Section "CodexVault"
-  !insertmacro CheckIdle
   SetOutPath "$INSTDIR"
   SetOverwrite on
   ; A bare Windows installation may still need the WebView2 bootstrapper.
@@ -147,6 +148,29 @@ Section "CodexVault"
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
   {{/each}}
   IfErrors failed
+  ; The replacement is staged. Never run the old uninstaller.
+  upgrade_retry:
+  System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\${PRODUCTNAME}.SingleInstance") p.r0'
+  ${If} $0 P<> 0
+    System::Call 'kernel32::CloseHandle(p r0)'
+    ${If} $Upgrade == 1
+      DetailPrint "$(WaitingForExit)"
+      StrCpy $2 "cooperative"
+      ${VersionCompare} "$PreviousVersion" "2.8.0" $1
+      ${IfThen} $1 == 2 ${|} StrCpy $2 "legacy" ${|}
+      ClearErrors
+      ExecWait '"$Stage" --prepare-upgrade "$INSTDIR\${EXE}" $2' $1
+    ${EndIf}
+    System::Call 'kernel32::OpenMutexW(i 0x100000, i 0, w "Local\${PRODUCTNAME}.SingleInstance") p.r0'
+    ${If} $0 P<> 0
+      System::Call 'kernel32::CloseHandle(p r0)'
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(CloseFirst)" /SD IDCANCEL IDRETRY upgrade_retry
+      Delete "$Stage"
+      SetErrorLevel 32
+      Abort
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
   System::Call 'kernel32::MoveFileExW(w "$Stage", w "$INSTDIR\${EXE}", i 9) i.r0'
   StrCmp $0 0 failed
   WriteUninstaller "$INSTDIR\uninstall.exe"

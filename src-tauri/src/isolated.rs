@@ -45,6 +45,9 @@ impl Drop for Scratch {
 
 type PendingLogin = (String, Option<oneshot::Sender<()>>);
 static LOGIN: Mutex<Option<PendingLogin>> = Mutex::new(None);
+pub(crate) fn logging_in() -> bool {
+    LOGIN.lock().unwrap().is_some()
+}
 struct Session;
 impl Drop for Session {
     fn drop(&mut self) {
@@ -98,6 +101,7 @@ async fn authorize(
 pub async fn browser_login(
     state: tauri::State<'_, AppState>,
     request: String,
+    expected_email: Option<String>,
 ) -> Result<AddResult, String> {
     let (tx, rx) = oneshot::channel();
     let _session = {
@@ -114,6 +118,15 @@ pub async fn browser_login(
     command.arg("login");
     let parsed = authorize(&dir, command, rx).await?;
     drop(dir);
+    if let Some(expected) = expected_email {
+        let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
+        if !meta
+            .email
+            .is_some_and(|e| e.eq_ignore_ascii_case(expected.trim()))
+        {
+            return Err("授权邮箱与队列不一致，未写入账户库。".into());
+        }
+    }
     let _operation = state.maintenance.operation()?;
     let slot = LOGIN.lock().unwrap();
     if !slot

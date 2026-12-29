@@ -9,6 +9,8 @@ pub struct MonitorAccountStatus {
     pub id: String,
     pub name: String,
     pub live: bool,
+    #[serde(default)]
+    pub window_status: Option<String>,
     pub in_flight: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_attempt_at: Option<String>,
@@ -37,8 +39,6 @@ pub struct AppNotification {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorStatus {
-    #[serde(default)]
-    pub window_status: Option<String>,
     pub enabled: bool,
     pub running: bool,
     pub codex_running: bool,

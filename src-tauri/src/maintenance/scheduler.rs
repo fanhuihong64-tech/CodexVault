@@ -33,6 +33,32 @@ pub fn start(app: AppHandle) {
 }
 
 async fn run_tick(app: &AppHandle, state: &AppState) {
+    #[cfg(windows)]
+    if crate::upgrade::requested() {
+        if let Ok(_lease) = state.maintenance.begin_switch() {
+            let idle = state
+                .maintenance
+                .monitor
+                .lock()
+                .unwrap()
+                .window_running
+                .is_none();
+            if idle
+                && !crate::isolated::logging_in()
+                && !state
+                    .store
+                    .lock()
+                    .unwrap()
+                    .resume_point
+                    .as_ref()
+                    .is_some_and(|p| p.status == "executing")
+            {
+                crate::QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+                app.exit(0);
+            }
+        }
+        return;
+    }
     let now = util::now_ms();
     let (settings, active_id, accounts) = {
         let store = state.store.lock().unwrap();
@@ -87,6 +113,10 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
     let started = Instant::now();
     let mut any_ran = false;
     for id in due {
+        #[cfg(windows)]
+        if crate::upgrade::requested() {
+            break;
+        }
         // Never rotate tokens while a switch is replacing auth.json.
         let Ok(_operation) = state.maintenance.operation() else {
             break;
@@ -104,11 +134,8 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
 
             mon.record_result(&id, &outcome);
         }
-        if settings.start_five_hour && active_id.as_ref() == Some(&id) {
-            let status = if outcome.is_ok() {
-                super::window_start::after_sync(app, state, &id).await
-            } else { "同步失败，等待下次检查" };
-            state.maintenance.monitor.lock().unwrap().window_status = Some((id.clone(),status.into()));
+        if settings.watches(&id) {
+            super::window_start::enqueue(app, state, &id, outcome.is_ok());
         }
         any_ran = true;
     }
@@ -123,7 +150,11 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
     }
     maybe_notify_low_quota(app, state);
     let _ = app.emit(EVENT_SNAPSHOT, &snapshot);
-    if any_ran {
+    #[cfg(windows)]
+    if crate::upgrade::requested() {
+        return;
+    }
+    if any_ran && (settings.refresh_interval_min > 0 || settings.live_refresh_secs > 0) {
         state.maintenance.monitor.lock().unwrap().last_guard_check = now;
         if let Some(outcome) = enforce_quota_guard(app, state).await {
             let _ = app.emit(EVENT_AUTO_SWITCH, &outcome);

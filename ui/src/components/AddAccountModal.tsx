@@ -1,7 +1,9 @@
+import { BatchAdd } from './BatchAdd';
 import { BrowserLogin } from './BrowserLogin';
 import { useEffect, useState } from 'react';
 import {
   ClipboardPaste,
+  ListPlus,
   Fingerprint,
   FileJson,
   KeyRound,
@@ -22,7 +24,7 @@ interface Props {
   onDone: (result: AddResult) => void;
 }
 
-type Tab = 'login' | 'scan' | 'json' | 'manual';
+type Tab = 'batch' | 'login' | 'scan' | 'json' | 'manual';
 
 export function AddAccountModal({ open, onClose, onDone }: Props) {
   const [tab, setTab] = useState<Tab>('login');
@@ -125,7 +127,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
       subtitle="凭证加密保存在本机"
       size="lg"
       footer={
-        tab === 'login' ? null : tab === 'json' ? (
+        tab === 'login' || tab === 'batch' ? null : tab === 'json' ? (
           <>
             <button type="button" className="btn btn--ghost" disabled={submitting} onClick={onClose}>
               取消
@@ -174,6 +176,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
         {(
           [
             ['login', '登录添加', Fingerprint],
+            ['batch', '批量添加', ListPlus],
             ['scan', '本机扫描', Laptop],
             ['json', '导入 JSON', FileJson],
             ['manual', '手动令牌', KeyRound],
@@ -196,6 +199,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
           </button>
         ))}
       </div>
+      {tab === 'batch' && <BatchAdd done={onDone} busy={setSubmitting} />}
       {tab === 'login' && (
         <BrowserLogin
           done={(result) => {

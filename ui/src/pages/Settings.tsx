@@ -348,6 +348,10 @@ export function SettingsPage({
         )}
         {tab === '额度' && (
           <Card className="panel settings-card">
+            <div className="automation-pair">
+              <WindowStart snapshot={snapshot} saving={saving} monitor={monitor} update={onUpdate} />
+              <Unattended snapshot={snapshot} saving={saving} update={onUpdate} />
+            </div>
             <div className="panel__head">
               <div>
                 <h3>
@@ -382,12 +386,6 @@ export function SettingsPage({
                 {monitor?.enabled ? `${activeLane?.intervalSecs ?? monitor.intervalSecs}s` : '手动'}
               </Pill>
             </div>
-            <WindowStart
-              checked={!!s.startFiveHour}
-              status={monitor?.activeAccountId === snapshot.activeAccountId ? monitor?.windowStatus : null}
-              saving={saving}
-              update={(v) => onUpdate({ startFiveHour: v })}
-            />
             <div className="settings-field">
               <div className="settings-field__label">
                 <strong>当前账户刷新间隔</strong>
@@ -467,7 +465,7 @@ export function SettingsPage({
                 disabled={saving}
               />
             </div>
-            <Unattended snapshot={snapshot} saving={saving} update={onUpdate} />
+
             {s.autoSwitchOnLowQuota ? (
               <div className="settings-field settings-field--row">
                 <div className="settings-field__label">

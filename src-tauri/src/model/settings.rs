@@ -11,6 +11,8 @@ pub struct Settings {
     #[serde(default)]
     pub start_five_hour: bool,
     #[serde(default)]
+    pub window_accounts: Vec<String>,
+    #[serde(default)]
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -70,6 +72,7 @@ impl Default for Settings {
             unattended: None,
             refresh_interval_min: 5,
             start_five_hour: false,
+            window_accounts: Vec::new(),
             launch_at_login: false,
             close_to_tray: true,
             low_quota_notify: true,
@@ -95,4 +98,10 @@ pub struct Unattended {
     pub accounts: Vec<String>,
     #[serde(default)]
     pub since: i64,
+}
+
+impl Settings {
+    pub(crate) fn watches(&self, id: &str) -> bool {
+        self.start_five_hour && self.window_accounts.iter().any(|v| v == id)
+    }
 }

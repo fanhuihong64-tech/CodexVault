@@ -29,6 +29,9 @@ mod shell_icons;
 pub mod store;
 pub mod totp;
 mod isolated;
+mod stdio;
+#[cfg(windows)]
+mod upgrade;
 pub mod util;
 
 use service::AppState;
@@ -91,6 +94,11 @@ pub fn run() {
         // Installer maintenance never opens a vault, takes the single-instance lock or starts Codex.
         let success = shell_icons::refresh(true);
         std::process::exit(if success { 0 } else { 1 });
+    }
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--prepare-upgrade")) {
+        let ok=std::env::args_os().nth(2).is_some_and(|p| upgrade::request(std::path::Path::new(&p),std::env::args_os().nth(3).as_deref()==Some(std::ffi::OsStr::new("legacy"))));
+        std::process::exit(if ok {0} else {32});
     }
     if !instance::acquire() {
         instance::focus_existing();

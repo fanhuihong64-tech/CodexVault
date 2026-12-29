@@ -3,57 +3,11 @@
 use super::unattended::{authorized, commit_start, project};
 use crate::{app_server, capabilities, model::ResumePoint, service::AppState};
 use serde_json::{json, Value};
-use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines, Take},
-    process::{ChildStdin, ChildStdout},
-    time::{timeout, Duration},
-};
+use tokio::time::{timeout, Duration};
 
 const CONTINUE:&str="继续本会话中因额度耗尽而中断的原任务。先核对上轮工具结果、工作树和测试状态，保留用户的已有改动，只完成尚未完成的步骤。可以在授权项目内编辑代码和运行本地构建、测试命令。不要重复已有副作用的操作，不得发布、推送、部署、发送消息、访问凭据或执行破坏性操作。若无法确认某命令是否已完成，或原始要求不清楚，停止并说明需要人工确认的事项。";
-struct Channel {
-    early: Vec<Value>,
-    input: ChildStdin,
-    output: Lines<BufReader<Take<ChildStdout>>>,
-}
-
+use crate::stdio::{outcome, Channel};
 impl Channel {
-    async fn send(&mut self, message: Value) -> Option<()> {
-        self.input
-            .write_all(format!("{message}\n").as_bytes())
-            .await
-            .ok()
-    }
-    async fn receive(&mut self) -> Option<Value> {
-        let line = self.output.next_line().await.ok()??;
-        let msg: Value = serde_json::from_str(&line).ok()?;
-        // Fail closed on approval, tool and user-input requests.
-        if msg.get("method").is_some() && msg.get("id").is_some() {
-            return None;
-        }
-        Some(msg)
-    }
-    async fn rpc(&mut self, id: u64, method: &str, params: Value) -> Option<Value> {
-        self.send(json!({"id":id,"method":method,"params":params}))
-            .await?;
-        loop {
-            let mut msg = self.receive().await?;
-            if method == "turn/start" && msg["method"] == "turn/completed" {
-                // Stdio notifications can be delivered before the RPC response.
-                // Match both IDs after the response, never resubmit a lost turn.
-                if self.early.len() == 8 {
-                    return None;
-                }
-                self.early.push(msg);
-                continue;
-            }
-            if msg["id"] == id {
-                return msg
-                    .get_mut("result")
-                    .filter(|v| v.is_object())
-                    .map(Value::take);
-            }
-        }
-    }
     async fn resume(
         &mut self,
         state: &AppState,
@@ -121,24 +75,6 @@ fn request(id: &str, point: &str, cwd: &str) -> Value {
         "input":[{"type":"text","text":CONTINUE}]})
 }
 
-fn outcome(msg: &Value, thread: &str, turn: &str) -> Option<Option<bool>> {
-    let params = &msg["params"];
-    if msg["method"] != "turn/completed"
-        || params["threadId"] != thread
-        || params["turn"]["id"] != turn
-    {
-        return None;
-    }
-    let t = &params["turn"];
-    Some(if t["status"] == "completed" {
-        Some(true)
-    } else if t["status"] == "failed" && t["error"]["codexErrorInfo"] == "usageLimitExceeded" {
-        Some(false)
-    } else {
-        None
-    })
-}
-
 pub(super) async fn run(app: &tauri::AppHandle, state: &AppState, p: &ResumePoint) -> Option<bool> {
     if !authorized(state, p, "queued") || p.task.source != "sqlite" {
         return None;
@@ -151,11 +87,7 @@ pub(super) async fn run(app: &tauri::AppHandle, state: &AppState, p: &ResumePoin
     }
     let core = capabilities::installed_core()?;
     let mut child = app_server::launch(&core).ok()?;
-    let mut ch = Channel {
-        early: Vec::new(),
-        input: child.stdin.take()?,
-        output: BufReader::new(child.stdout.take()?.take(64 * 1024 * 1024)).lines(),
-    };
+    let mut ch = Channel::attach(&mut child)?;
     timeout(Duration::from_secs(30), ch.resume(state, p, id, cwd))
         .await
         .ok()??;
@@ -176,7 +108,7 @@ pub(super) async fn run(app: &tauri::AppHandle, state: &AppState, p: &ResumePoin
     let mut poll = tokio::time::interval(Duration::from_secs(1));
     let until = tokio::time::Instant::now() + Duration::from_secs(6 * 3600);
     let result = loop {
-        if let Some(done) = ch.early.drain(..).find_map(|msg| outcome(&msg, id, turn)) {
+        if let Some(done) = ch.early_outcome(id, turn) {
             break done;
         }
         tokio::select! {

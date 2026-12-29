@@ -1,3 +1,4 @@
+import { WindowStart, type WindowProps } from '../components/WindowStart';
 import { ResetTimer } from '../components/ResetTimer';
 import { useState } from 'react';
 import {
@@ -185,7 +186,7 @@ export function matches(a: AccountView, q: string, filter: (typeof filters)[numb
     )
   );
 }
-export function AccountsPage(p: AccountsProps) {
+export function AccountsPage(p: AccountsProps & WindowProps) {
   const [q, set] = useState(''),
     [filter, choose] = useState<(typeof filters)[number]>('全部');
   const { snapshot: s } = p;
@@ -193,6 +194,7 @@ export function AccountsPage(p: AccountsProps) {
   return (
     <div className="page">
       <Heading title="账户库">
+        <WindowStart {...p} shortcut />
         <AccountActions {...p} />
       </Heading>
       <div className="between">

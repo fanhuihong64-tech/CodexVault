@@ -14,9 +14,9 @@ mod quota_guard;
 mod refresh_jobs;
 mod schedule;
 mod scheduler;
-mod window_start;
 #[cfg(test)]
 mod tests;
+mod window_start;
 
 pub use monitor::*;
 pub(crate) use quota_guard::auto_eligible;
@@ -47,9 +47,11 @@ struct MonitorState {
     rollout_signature: u64,
     last_activity_ms: i64,
     last_monitor_emit: i64,
-    window_account: Option<String>,
     last_guard_check: i64,
-    window_status: Option<(String, String)>,
+    window_status: HashMap<String, String>,
+    window_running: Option<String>,
+    window_queue: std::collections::VecDeque<String>,
+    window_recheck: HashSet<String>,
     durations: Vec<u64>,
     low_notify: HashMap<String, i64>,
     network: network::GuardState,

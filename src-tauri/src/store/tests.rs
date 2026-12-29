@@ -343,3 +343,44 @@ fn account_patch_distinguishes_omitted_cleared_and_replaced_fields() {
     assert_eq!(next.status_message, None);
     assert_eq!(next.note, "new");
 }
+
+#[test]
+fn selected_windows_survive_switch_and_are_revoked_on_removal() {
+    let (dir, mut store) = fixture();
+    for id in ["A", "B"] {
+        store.save_account(account(id)).unwrap();
+    }
+    store.set_active_account_id(Some("A".into())).unwrap();
+    assert!(store
+        .update_settings(&json!({"startFiveHour":true}))
+        .is_err());
+    assert!(store
+        .update_settings(&json!({"startFiveHour":true,"windowAccounts":["no"]}))
+        .is_err());
+    store
+        .update_settings(&json!({"startFiveHour":true,"windowAccounts":["B","B"]}))
+        .unwrap();
+    assert!(!store.settings.watches("A") && store.settings.watches("B"));
+    store.set_active_account_id(Some("B".into())).unwrap();
+    let mut store = reload(&dir);
+    assert_eq!(store.settings.window_accounts, ["B"]);
+    assert!(store.settings.watches("B"));
+    store.remove_account("B").unwrap();
+    let settings = reload(&dir).settings;
+    assert!(!settings.start_five_hour && settings.window_accounts.is_empty());
+}
+
+#[test]
+fn legacy_automatic_window_does_not_expand_to_other_accounts() {
+    let mut input = json!({"version":1,"activeAccountId":"a","settings":{"startFiveHour":true},
+        "accounts":[{"id":"a","secretCipher":"mock"},{"id":"b","secretCipher":"mock"}]});
+    let old = decode::normalize_vault(&input).unwrap();
+    assert!(old.settings.watches("a") && !old.settings.watches("b"));
+    input["settings"]["windowAccounts"] = json!([]);
+    assert!(
+        !decode::normalize_vault(&input)
+            .unwrap()
+            .settings
+            .start_five_hour
+    );
+}

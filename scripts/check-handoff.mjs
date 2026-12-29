@@ -232,44 +232,102 @@ try {
   console.log(
     'Original thread, retained input, one new turn, sandboxed write and read, matching completion passed.',
   );
-  const empty = join(home, 'empty');
-  await mkdir(empty);
-  const turn = spawn(
-    join(installation, 'app', 'resources', 'codex.exe'),
-    [
-      'exec',
-      '--ignore-user-config',
-      '--ephemeral',
-      '--skip-git-repo-check',
-      '--sandbox',
-      'read-only',
-      '--web-search',
-      'disabled',
-      '-c',
-      conf[0],
-      '-c',
-      conf[1],
-      ...conf.slice(3, 7).flatMap((setting) => ['-c', 'model_providers.fixture.' + setting]),
-      '-c',
-      'analytics.enabled=false',
-      'only reply OK, no tools',
-    ],
-    { cwd: empty, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 },
-  );
-  let output = '',
-    diagnostic = '';
-  turn.stdout.on('data', (b) => {
-    output += b;
-  });
-  turn.stderr.on('data', (b) => {
-    diagnostic += b;
-  });
-  const [code] = await once(turn, 'close');
-  assert.equal(code, 0, diagnostic.slice(-600));
-  assert.equal(requests.length, 4);
-  assert.ok(requests[3].includes('only reply OK') && !requests[3].includes(origin));
-  assert.equal(output.trim(), 'OK');
-  console.log('Ephemeral read-only window start, one loopback request, no project context passed.');
+  for (const name of ['alpha', 'beta']) {
+    const dir = join(home, name),
+      work = join(dir, 'work');
+    await mkdir(work, { recursive: true });
+    await writeFile(
+      join(dir, 'config.toml'),
+      ["cli_auth_credentials_store='ephemeral'", ...conf.slice(0, 9)].join('\n'),
+    );
+    const proc = spawn(
+      join(installation, 'app', 'resources', 'codex.exe'),
+      ['app-server', '--listen', 'stdio://'],
+      {
+        cwd: work,
+        env: { ...env, CODEX_HOME: dir },
+        windowsHide: true,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 30000,
+      },
+    );
+    proc.stderr.resume();
+    const stream = createInterface({ input: proc.stdout })[Symbol.asyncIterator](),
+      pending = [];
+    const send = (v) => proc.stdin.write(JSON.stringify(v) + '\n');
+    async function rpc(id, method, params) {
+      send({ id, method, params });
+      for (;;) {
+        const line = await stream.next();
+        assert.ok(!line.done, method);
+        const msg = JSON.parse(line.value);
+        if (msg.method === 'turn/completed') pending.push(msg);
+        if (msg.id !== id) continue;
+        assert.ok(msg.result, method + ' ' + msg.error?.message);
+        return msg.result;
+      }
+    }
+    try {
+      await rpc(0, 'initialize', {
+        clientInfo: { name: 'codexvault', version: 'test' },
+        capabilities: { experimentalApi: true },
+      });
+      send({ method: 'initialized' });
+      const claims = {
+        email: name + '@example.test',
+        exp: Math.ceil(Date.now() / 1000) + 3600,
+        'https://api.openai.com/auth': { chatgpt_account_id: name, chatgpt_user_id: name },
+      };
+      const accessToken = 'e30.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture';
+      const login = await rpc(1, 'account/login/start', {
+        type: 'chatgptAuthTokens',
+        accessToken,
+        chatgptAccountId: name,
+      });
+      assert.equal(login.type, 'chatgptAuthTokens');
+      // The fixture provider requires no authentication and returns no account profile.
+      const started = await rpc(3, 'thread/start', {
+        ephemeral: true,
+        cwd: work,
+        sandbox: 'read-only',
+        approvalPolicy: 'never',
+        config: { web_search: 'disabled' },
+      });
+      assert.equal(started.sandbox.type, 'readOnly');
+      assert.equal(started.approvalPolicy,'never');
+      assert.notEqual(started.sandbox.networkAccess,true);
+      assert.equal(started.thread.ephemeral, true);
+      const tid = started.thread.id,
+        marker = randomUUID(),
+        before = requests.length;
+      const response = await rpc(4, 'turn/start', {
+        threadId: tid,
+        approvalPolicy: 'never',
+        sandboxPolicy: { type: 'readOnly', networkAccess: false },
+        input: [{ type: 'text', text: marker }],
+      });
+      for (;;) {
+        const msg = pending.shift() || JSON.parse((await stream.next()).value);
+        if (
+          msg.method !== 'turn/completed' ||
+          msg.params.threadId !== tid ||
+          msg.params.turn.id !== response.turn.id
+        )
+          continue;
+        assert.equal(msg.params.turn.status, 'completed');
+        break;
+      }
+      assert.equal(requests.length, before + 1);
+      assert.ok(requests.at(-1).includes(marker) && !requests.at(-1).includes(origin));
+      await assert.rejects(readFile(join(dir, 'auth.json')), { code: 'ENOENT' });
+    } finally {
+      proc.stdin.end();
+      proc.kill();
+    }
+  }
+  assert.equal(requests.length, 5);
+  assert.ok((await readFile(file, 'utf8')).startsWith(prefix));
+  console.log('Two independent ephemeral accounts, one request each, no shared auth or project context.');
 } finally {
   clearTimeout(timer);
   child.stdin.end();

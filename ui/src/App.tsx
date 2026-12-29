@@ -97,7 +97,14 @@ export function App() {
                 stop={() => v.updateSettings({ unattended: null, autoSwitchOnLowQuota: false })}
               />
             )}
-            {page === 'accounts' && <AccountsPage {...accounts} />}
+            {page === 'accounts' && (
+              <AccountsPage
+                {...accounts}
+                monitor={v.monitor}
+                saving={v.savingSettings}
+                update={v.updateSettings}
+              />
+            )}
             {page === 'fusion' && (
               <FusionPage revision={s.revision} accounts={s.accounts} activeId={s.activeAccountId} />
             )}

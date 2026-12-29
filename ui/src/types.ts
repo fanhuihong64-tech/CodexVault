@@ -75,6 +75,7 @@ export interface AccountView {
 
 export interface Settings {
   startFiveHour?: boolean;
+  windowAccounts?: string[];
   unattended?: { project: string; accounts: string[]; since?: number } | null;
   refreshIntervalMin: number;
   launchAtLogin: boolean;
@@ -168,6 +169,7 @@ export interface VaultSnapshot {
 }
 
 export interface MonitorAccountStatus {
+  windowStatus?: string;
   id: string;
   name: string;
   live: boolean;
@@ -193,7 +195,6 @@ export interface QuotaHistory {
 }
 
 export interface MonitorStatus {
-  windowStatus?: string;
   enabled: boolean;
   running: boolean;
   codexRunning: boolean;

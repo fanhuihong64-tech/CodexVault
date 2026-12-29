@@ -133,7 +133,7 @@ let mockSnapshot: VaultSnapshot = {
   meta: {
     dataDir: 'C:\\Users\\Demo\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.7.0',
+    appVersion: '2.8.0',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Demo\\.codex',
     history: {

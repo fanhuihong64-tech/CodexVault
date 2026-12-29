@@ -49,6 +49,11 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
             .cloned()
             .unwrap_or_else(|| (plan.id.clone(), None, None));
         list.push(MonitorAccountStatus {
+            window_status: mon
+                .window_status
+                .get(&plan.id)
+                .filter(|_| settings.watches(&plan.id))
+                .cloned(),
             id: plan.id.clone(),
             name,
             live,
@@ -71,11 +76,6 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
         });
     }
     MonitorStatus {
-        window_status: mon
-            .window_status
-            .as_ref()
-            .filter(|(id, _)| settings.start_five_hour && active_id.as_ref() == Some(id))
-            .map(|(_, s)| s.clone()),
         enabled: live_secs > 0 || interval_secs > 0 || settings.start_five_hour,
         running: !mon.in_flight.is_empty(),
         codex_running: mon.codex_running,

@@ -103,6 +103,25 @@ try {
   await esc();
   await click('添加账户');
   await shot('add');
+  await click('批量添加');
+  await shot('batch');
+  await page.getByLabel('邮箱列表').fill('user@example.test\nUSER@example.test\nsecond@example.test');
+  await click('建立队列');
+  assert.equal(await page.locator('.batch-list > div').count(), 2);
+  await click('开始逐个授权');
+  await page.getByText('已完成 2 / 2').waitFor();
+  await click('重新选择');
+  await page
+    .getByLabel('批量选择凭证文件')
+    .setInputFiles(
+      ['one', 'two'].map((name) => ({
+        name: name + '.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from('{"accessToken":"sample"}'),
+      })),
+    );
+  await page.getByText('已完成 0 / 2').waitFor();
+  await click('登录添加');
   await page.locator('.local-code summary').click();
   await page.getByLabel('临时 2FA 密钥').fill('JBSWY3DPEHPK3PXP');
   await click('生成');
@@ -130,6 +149,14 @@ try {
   await esc();
   await nav('账户库');
   await shot('accounts');
+  await click('5 小时启动');
+  await click('全选');
+  const all = await page.locator('.window-list input:checked').count();
+  assert.ok(all >= 2);
+  await click('仅选非当前账户');
+  assert.equal(await page.locator('.window-list input:checked').count(), all - 1);
+  await shot('window-accounts');
+  await click('取消');
   await click('低额度');
   assert.equal(await page.locator('.account').count(), 1);
   await click('全部');
@@ -211,12 +238,26 @@ try {
   await click('取消');
   assert.equal(await windowStart.isChecked(), false);
   await windowStart.click();
+  assert.ok(await button('允许并开启').isDisabled());
+  await page.locator('.window-list input:enabled').last().check();
   await click('允许并开启');
   await page.locator('.window-start[data-on=true]').waitFor();
+  await click('管理账户与状态');
+  assert.equal(await page.locator('.window-list input:checked').count(), 1);
+  await click('全选');
+  await click('保存选择');
   await windowStart.click();
   await page.locator('.window-start[data-on=false]').waitFor();
   await page.getByText('已完成一轮只读分析', { exact: true }).waitFor({ state: 'hidden', timeout: 7000 });
+  await page.evaluate(() => document.querySelector('main')?.scrollTo(0, 0));
   await shot('limits');
+  await page.setViewportSize({ width: 940, height: 640 });
+  await shot('limits-compact');
+  for (const label of ['自动启动 5 小时窗口', '无人值守续接']) {
+    const rect = await page.getByRole('switch', { name: label }).boundingBox();
+    assert.ok(rect && rect.y >= 0 && rect.y + rect.height < 640);
+  }
+  await page.setViewportSize({ width: 1280, height: 820 });
   const unattended = page.getByRole('switch', { name: '无人值守续接' });
   await unattended.click();
   assert.equal(await button('授权并开启').isDisabled(), true);
@@ -227,7 +268,7 @@ try {
   await page.locator('.autopilot[data-on=true]').waitFor();
   await shot('armed');
   await unattended.click();
-  await page.locator('.autopilot[data-on=false]').waitFor();
+  await page.locator('.autopilot:not(.window-start)[data-on=false]').waitFor();
   await click('自动维护');
   await shot('maintenance');
   await click('备份与恢复');

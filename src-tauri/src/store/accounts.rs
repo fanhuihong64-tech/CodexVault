@@ -45,6 +45,10 @@ impl VaultStore {
         };
         let mut vault = self.pending()?;
         vault.accounts.remove(index);
+        let mut settings = self.settings.clone();
+        settings.window_accounts.retain(|value| value != id);
+        settings.start_five_hour &= !settings.window_accounts.is_empty();
+        vault.settings = &settings;
         let clear_active = vault.active_account_id == Some(id);
         let clear_resume = vault
             .resume_point
@@ -56,6 +60,7 @@ impl VaultStore {
             vault.resume_point = None;
         }
         self.persist(&vault)?;
+        self.settings = settings;
         let removed = self.accounts.remove(index);
         if clear_active {
             self.active_account_id = None;

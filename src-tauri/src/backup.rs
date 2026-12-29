@@ -419,7 +419,7 @@ fn restore_payload(app: &AppHandle, payload: BackupPayload) -> Result<BackupImpo
     }
     // A restored backup must never grant permission to execute commands.
     if let Some(mut settings) = payload.settings {
-        if let Some(obj)=settings.as_object_mut(){obj.insert("unattended".into(),serde_json::Value::Null);obj.insert("startFiveHour".into(), false.into());}
+        if let Some(obj)=settings.as_object_mut(){obj.insert("unattended".into(),serde_json::Value::Null);obj.insert("startFiveHour".into(), false.into());obj.insert("windowAccounts".into(),serde_json::json!([]));}
         let _ = store.update_settings(&settings);
     }
     let snapshot = service::snapshot_from_store(&store);

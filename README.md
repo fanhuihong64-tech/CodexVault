@@ -1,6 +1,6 @@
 <img src="resources/logo.svg" alt="" width="64">
 
-# CodexVault 2.7.0
+# CodexVault 2.8.0
 
 Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看当前账户、各时间窗口的剩余额度、下次重置时间和最近的 Token 用量。
 
@@ -8,16 +8,19 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 
 [极光主题与任务断点](docs/screenshots/aurora.png) · [深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [单账户用量](docs/screenshots/account-usage.png) · [深色指标卡](docs/screenshots/metrics-dark.png) · [网络监测](docs/screenshots/network.png) · [Codex 实时查询](docs/screenshots/live.png)
 
-## 2.7.0 · 账户与 5 小时窗口
+## 2.8.0 · 多账户窗口与批量添加
 
-[登录添加](docs/screenshots/add.png) · [单账户导出](docs/screenshots/export.png) · [自动启动设置](docs/screenshots/limits.png)
+[登录添加](docs/screenshots/add.png) · [单账户导出](docs/screenshots/export.png) · [两个自动化开关](docs/screenshots/limits-compact.png) · [选择 5 小时启动账户](docs/screenshots/window-accounts.png) · [批量添加](docs/screenshots/batch.png)
 
 - 「添加账户 → 登录添加」调用本机 Codex，在独立的临时目录中完成浏览器授权，成功后自动入库，不替换当前 Codex 登录。五分钟超时，关闭窗口或切换添加方式会取消等待。浏览器可能要求选择账户、确认授权或输入验证码。
 - 登录页可临时生成本地 TOTP。要长期保存，请在账户详情选择「配置 2FA」。支持 Base32、otpauth://totp 和含密钥的 2fa.fun 链接（secret、key 参数或 /otp/、/2fa/ 路径）。只在本机解析，不请求该站点，不自动填写密码或提交验证码。请保留独立的验证和恢复方式。
 - 「添加账户 → 导入 JSON」支持选择文件或粘贴，单次一个账户，最大 1 MB。可解析单元素数组、嵌套或字符串形式的 auth、authJson、credentials、tokens 和 data，兼容驼峰字段与 Bearer 前缀。身份冲突或多个账户时停止导入。
 - 「账户库 → 账户详情 → 导出凭证」为一个账户生成带独立密码的 .cvault。文件含 OAuth 令牌或 API Key 及必要身份信息，不含登录密码、2FA、备注、其他账户和设置。导出密码至少 8 位，不会替换本机的整库备份密码。在「设置 → 备份与恢复」输入该密码，选择「从备份恢复」。完整保险库备份仍可能含 2FA 或旧登录资料。
-- 「设置 → 额度 → 自动启动 5 小时窗口」默认关闭。开启后跟随当前 OAuth 账户，常规刷新关闭时仍检查其额度。程序需保持运行或驻留托盘。重置时间到达时优先刷新，休眠后在恢复运行时检查。首次开启时若窗口尚未使用也可能触发。
-- 仅在最新同步确认 5 小时窗口未使用、本机登录一致、额度可用、没有检测到进行中任务或待核对的无人值守任务时，尝试在空目录启动临时只读会话，要求 Codex 只回复 OK。该请求会实际消耗 Token，包括模型输入开销。不会为此主动换号。用量与重置由服务端决定，临时会话可能不会出现在本地会话统计里。
+- 「添加账户 → 批量添加」支持一次选择最多 50 份已授权的单账户 JSON 文件，每份不超过 1 MB。也可以每行填写一个邮箱，去重后按顺序在官方浏览器中授权。授权邮箱不符时不会写入。支持暂停、查看逐项结果和重试未完成项。请勿在邮箱框中粘贴密码或验证密钥。
+- 「账户库 → 5 小时启动」可搜索、全选可用的 OAuth 账户、仅选择非当前账户或逐项勾选。选择「允许并开启」后按保存的名单运行。切换当前账户不会改动名单，新加入的账户需要另行勾选。「仅选非当前账户」按点击当时的状态选取。API Key 不支持此功能。
+- 「设置 → 额度」顶部并列显示「自动启动 5 小时窗口」和「无人值守续接」。两项独立授权。「管理账户与状态」可调整名单和查看逐账户状态。「全部暂停」保留选择，已发送的请求无法撤回。2.7 已开启自动启动时，升级只保留原当前 OAuth 账户。
+- 保持程序运行或驻留托盘。即使常规自动刷新关闭，仍会监测勾选账户，重置边界优先同步。最新额度显示 5 小时窗口空闲、其他核心额度可用且身份匹配时，程序在独立临时目录中依次启动只读会话，要求 Codex 只回复 OK。首次开启也可能触发。检测到当前任务进行中时暂缓当前账户，其他勾选账户可独立处理。
+- 短请求通过 Codex App Server 的临时令牌登录接口运行，不切换当前账户，不在工作项目中执行，不复用原会话。若本机 Codex 不支持该实验接口，程序会暂停该账户的请求。每个账户都会实际消耗 Token，包括模型输入开销。用量与重置时间由服务端决定，临时会话可能不计入本地会话统计。
 - 发送前在本机 handoffs.sqlite 中按工作区和成员记录尝试。同一账户至少间隔 5 小时，结果不明不补发。不要清除该文件，它同时保存无人值守去重记录。多台设备之间不共享记录，请只在一台设备上开启。导入整库备份不会开启自动消耗。
 - 总览的「停止值守」可请求中断正在执行的自动轮次并关闭自动切换。提前到达的完成通知会在核对会话与轮次后再处理。
 
@@ -56,8 +59,8 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 
 ## 安装与升级
 
-1. 升级前建议导出加密备份。等任务结束后从系统托盘退出 CodexVault。无需卸载旧版。
-2. 运行 `CodexVault-Tauri-Setup-2.7.0-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。遇到程序正在运行的提示时，退出托盘应用后重试。也可直接运行 `CodexVault-Tauri-Portable-2.7.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
+1. 升级前建议导出加密备份。无需先卸载。请等待重要的账户切换或无人值守任务结束。
+2. 运行 `CodexVault-Tauri-Setup-2.8.0-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。新版文件就绪后会请求同一安装路径的 CodexVault 退出，确认退出再替换程序。旧版通过 Windows 重启管理器发起正常关闭。2.8 起支持等待程序空闲后退出，不会强制结束 Codex。若旧版拒绝退出，或运行的是另一份便携版，请从托盘退出该程序后重试。也可直接运行 `CodexVault-Tauri-Portable-2.8.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
 3. 第一次使用时，在「添加账户」选择「登录添加」或「本机扫描」并核对要导入的账户。换机时在「设置 → 备份与恢复」导入 `.cvault` 文件。便携版只免去安装步骤，凭证仍留在 Windows 用户目录。
 4. 先在「账户库」检查登录状态和额度，再确认切换。切换可能关闭并重新启动 Codex，请提前保存正在进行的工作。
 
@@ -102,12 +105,13 @@ npm run ui:build
 node scripts/check-production.mjs
 ~~~
 
-可选的 Rust 集成测试使用本机 Codex 安装和当前登录，可能联网。下方的 Node.js 脚本在临时 CODEX_HOME 下连接本机 App Server 和回环地址上的模拟服务，验证原会话、新一轮、沙箱文件写入和读回，以及独立的只读窗口启动请求。该测试使用 Windows 版内置 CLI，不调用付费模型。最后一条命令生成安装版、便携版和 SHA-256 校验清单，输出到 `dist`。
+可选的 Rust 集成测试使用本机 Codex 安装和当前登录，可能联网。下方的 Node.js 脚本在临时 CODEX_HOME 下连接本机 App Server 和回环地址上的模拟服务，验证原会话、新一轮、沙箱文件写入和读回，以及两个模拟账户的独立只读窗口启动请求。该测试使用 Windows 版内置 CLI，不调用付费模型。打包输出到 `dist`。最后一条命令用隔离的模拟旧进程测试安装包自动退出和覆盖步骤。
 
 ~~~powershell
 cargo test --locked --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture
 node scripts/check-handoff.mjs
 npm run dist:win
+powershell.exe -NoProfile -NonInteractive -File scripts/check-upgrade.ps1
 ~~~
 
 Windows 打包会逐一比对安装包与便携版在 16 至 256 像素下的图标，另检查安装目录的版本化资源。调整版本后运行 `npm run icons` 即可同步快捷方式的图标路径。已有当前版本的构建产物时，运行 `npm run verify:win` 可以重新复制发布文件、生成校验清单并检查图标。

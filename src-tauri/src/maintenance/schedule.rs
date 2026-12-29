@@ -53,7 +53,7 @@ pub(super) fn effective_interval(settings: &Settings, live: bool) -> u32 {
 impl AccountPlan {
     pub(super) fn interval(&self, settings: &Settings, active: bool, running: bool) -> u32 {
         let secs = effective_interval(settings, self.live(settings, active, running));
-        if settings.start_five_hour && active && self.status != "reauth" {
+        if settings.watches(&self.id) && self.status != "reauth" {
             if secs == 0 {
                 300
             } else {
@@ -75,11 +75,9 @@ pub(super) fn due_accounts(
     accounts: &[AccountPlan],
     now: i64,
 ) -> Vec<String> {
-    let watched = active_id.filter(|_| settings.start_five_hour);
-    if mon.window_account.as_deref() != watched {
-        mon.window_status = None;
-        mon.window_account = watched.map(str::to_owned);
-    }
+    mon.window_status.retain(|id, _| settings.watches(id));
+    mon.window_recheck.retain(|id| settings.watches(id));
+    mon.window_queue.retain(|id| settings.watches(id));
     let mut due = Vec::new();
     let mut keep = HashSet::new();
     for account in accounts {
@@ -116,9 +114,9 @@ pub(super) fn due_accounts(
                 next = next.min((reset + 1000).max(last + i64::from(REFRESH_FLOOR_SECS) * 1000));
             }
         }
-        if settings.start_five_hour
-            && is_active
-            && mon.window_status.is_none()
+        if settings.watches(&account.id)
+            && (!mon.window_status.contains_key(&account.id)
+                || mon.window_recheck.contains(&account.id))
             && account.status != "reauth"
         {
             next = next.min(last + i64::from(REFRESH_FLOOR_SECS) * 1000);
@@ -132,7 +130,11 @@ pub(super) fn due_accounts(
             && settings.live_refresh_secs > 0
             && now - mon.last_activity_ms <= ACTIVITY_WINDOW_MS;
         let activity_due = recently_active && now - last >= ACTIVITY_MIN_MS;
-        if now >= next || activity_due {
+        if (now >= next || activity_due)
+            && mon.window_running.as_ref() != Some(&account.id)
+            && !mon.window_queue.contains(&account.id)
+        {
+            mon.window_recheck.remove(&account.id);
             due.push(account.id.clone());
         }
     }
@@ -157,9 +159,10 @@ mod tests {
     }
 
     #[test]
-    fn opt_in_keeps_only_the_active_account_on_the_reset_clock() {
+    fn opt_in_tracks_only_selected_accounts_even_when_inactive() {
         let settings = Settings {
             start_five_hour: true,
+            window_accounts: vec!["b".into()],
             refresh_interval_min: 0,
             live_refresh_secs: 0,
             ..Default::default()
@@ -167,10 +170,10 @@ mod tests {
         let mut mon = MonitorState::default();
         let mut other = oauth();
         other.id = "b".into();
-        mon.last_attempt.insert("a".into(), 380_000);
+        mon.last_attempt.insert("b".into(), 380_000);
         assert_eq!(
             due_accounts(&mut mon, &settings, Some("a"), &[other, oauth()], 400_000),
-            ["a"]
+            ["b"]
         );
     }
 

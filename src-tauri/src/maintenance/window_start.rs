@@ -1,8 +1,8 @@
 //! Only a successful live read may start a window. A claim precedes process
 //! creation and survives crashes and clock drift, including a missing reset.
 use crate::{
-    capabilities, codex_home, continuation, credential, isolated::Scratch, model::StoredAccount,
-    service::AppState, util,
+    capabilities, continuation, credential, isolated::Scratch, model::StoredAccount,
+    service::AppState, stdio::Channel, util,
 };
 use rusqlite::{params, Connection};
 use sha2::{Digest, Sha256};
@@ -66,132 +66,243 @@ fn claim(db: &Connection, owner: &str, now: i64, reset: i64) -> rusqlite::Result
     .map(|n| n == 1)
 }
 
-fn candidate(state: &AppState, id: &str) -> Result<(String, i64), &'static str> {
+mod session;
+use session::{prepare, send_once};
+use std::process::Stdio;
+use tauri::{AppHandle, Manager};
+
+struct Candidate {
+    token: String,
+    account: String,
+    owner: String,
+    reset: i64,
+}
+
+fn candidate(state: &AppState, id: &str) -> Result<Candidate, &'static str> {
     let store = state.store.lock().unwrap();
-    if !store.settings.start_five_hour || store.active_account_id.as_deref() != Some(id) {
-        return Err("账户或设置已变化");
-    }
-    if store.resume_point.as_ref().is_some_and(|p| {
-        matches!(
-            p.status.as_str(),
-            "queued" | "executing" | "uncertain" | "held" | "interrupted"
-        )
-    }) {
-        return Err("等待续接任务处理");
+    if !store.settings.watches(id) {
+        return Err("未授权此账户");
     }
     let a = store.get_account(id).ok_or("账户不存在")?;
     let reset = unused(&a, util::now_ms())?;
-    let mismatch = "请先同步本机登录";
+    let active = store.active_account_id.as_deref() == Some(id);
+    if store.resume_point.as_ref().is_some_and(|p| {
+        p.to_account_id == id
+            && matches!(
+                p.status.as_str(),
+                "queued" | "executing" | "uncertain" | "held" | "interrupted"
+            )
+    }) {
+        return Err("等待续接任务处理");
+    }
+    let mismatch = "请重新同步账户身份";
+    let secret = store.decrypt_secret(&a).map_err(|_| mismatch)?;
+    drop(store);
     let account = a
         .account_id
-        .as_deref()
-        .filter(|v| !v.is_empty())
+        .as_ref()
+        .filter(|x| !x.is_empty())
         .ok_or(mismatch)?;
     let owner = a
         .user_id
         .as_ref()
         .or(a.email.as_ref())
-        .filter(|s| !s.is_empty())
+        .filter(|v| !v.is_empty())
         .ok_or(mismatch)?;
-    let raw = fs::read_to_string(codex_home::resolve_shared_auth_path()).map_err(|_| mismatch)?;
-    let parsed = credential::parse_auth_json(&raw).map_err(|_| mismatch)?;
-    let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
-    let token = parsed.payload.access_token.as_deref().ok_or(mismatch)?;
-    if !crate::login::matches_identity(&a, &meta)
-        || store
-            .decrypt_secret(&a)
-            .map_err(|_| mismatch)?
-            .access_token
-            .as_deref()
-            != Some(token)
-        || !crate::jwt::token_expiry_ms(Some(token)).is_some_and(|at| at > util::now_ms() + 120_000)
+    let token = secret.access_token.ok_or(mismatch)?;
+    let identity = credential::describe_payload(
+        &crate::model::SecretPayload {
+            access_token: Some(token.clone()),
+            ..Default::default()
+        },
+        "oauth",
+    );
+    if !crate::login::matches_identity(&a, &identity)
+        || !crate::jwt::token_expiry_ms(Some(&token))
+            .is_some_and(|at| at > util::now_ms() + 120_000)
     {
         return Err(mismatch);
     }
-    Ok((
-        format!("{:x}", Sha256::digest(format!("{account}\0{owner}"))),
+    if active && continuation::busy() {
+        return Err("当前任务运行中，稍后检查");
+    }
+    Ok(Candidate {
+        token,
+        account: account.clone(),
+        owner: format!("{:x}", Sha256::digest(format!("{account}\0{owner}"))),
         reset,
-    ))
+    })
 }
 
-pub(super) async fn after_sync(app: &tauri::AppHandle, state: &AppState, id: &str) -> &'static str {
-    let (owner, reset) = match candidate(state, id) {
+// Run at most one isolated server. Never hold the switch gate while waiting for a model.
+pub(super) fn enqueue(app: &AppHandle, state: &AppState, id: &str, ok: bool) {
+    let eligible = if ok {
+        state
+            .store
+            .lock()
+            .unwrap()
+            .get_account(id)
+            .ok_or("账户已移除")
+            .and_then(|a| unused(&a, util::now_ms()))
+    } else {
+        Err("同步失败，等待下次检查")
+    };
+    let mut mon = state.maintenance.monitor.lock().unwrap();
+    if let Err(reason) = eligible {
+        mon.window_status.insert(id.into(), reason.into());
+        return;
+    }
+    if mon.window_queue.iter().any(|x| x == id) || mon.window_running.as_deref() == Some(id) {
+        return;
+    }
+    mon.window_status.insert(id.into(), "排队检查".into());
+    if mon.window_running.is_some() {
+        mon.window_queue.push_back(id.into());
+        return;
+    }
+    mon.window_running = Some(id.into());
+    let app = app.clone();
+    let mut id = id.to_owned();
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        loop {
+            let result = after_sync(&app, &state, &id).await;
+            let next = {
+                let mut mon = state.maintenance.monitor.lock().unwrap();
+                if matches!(result, "等待最新额度" | "短请求已完成，等待同步") {
+                    mon.window_recheck.insert(id.clone());
+                }
+                mon.window_status.insert(id, result.into());
+                let next = mon.window_queue.pop_front();
+                mon.window_running = next.clone();
+                next
+            };
+            super::monitor::emit_monitor(&app, &state, true);
+            let Some(value) = next else {
+                break;
+            };
+            id = value;
+        }
+    });
+}
+
+fn previous(dir: &Path, c: &Candidate) -> rusqlite::Result<Option<bool>> {
+    use rusqlite::OptionalExtension;
+    journal(dir)?
+        .query_row(
+            "SELECT completed FROM window_starts WHERE owner=?1 AND
+        (attempted>?2 OR (reset>attempted AND reset=?3))",
+            params![c.owner, util::now_ms() - WINDOW, c.reset],
+            |r| r.get(0),
+        )
+        .optional()
+}
+
+async fn after_sync(app: &AppHandle, state: &AppState, id: &str) -> &'static str {
+    #[cfg(windows)]
+    if crate::upgrade::requested() {
+        return "等待程序更新";
+    }
+    let c = match candidate(state, id) {
         Ok(c) => c,
         Err(reason) => return reason,
     };
-    if continuation::busy() {
-        return "任务运行中，稍后检查";
+    let blocked = "无法记录尝试，已暂停";
+    match previous(&state.data_dir, &c) {
+        Ok(Some(true)) => return "本周期已发送",
+        Ok(Some(false)) => return UNKNOWN,
+        Err(_) => return blocked,
+        _ => {}
     }
     let Some(core) = capabilities::installed_core() else {
         return "找不到 Codex";
     };
     let Ok(dir) = Scratch::create(&state.data_dir) else {
-        return "无法隔离工作目录";
+        return "无法创建隔离目录";
     };
-    let now = util::now_ms();
+    let work = dir.0.join("work");
+    if fs::create_dir(&work).is_err()
+        || fs::write(
+            dir.0.join("config.toml"),
+            "cli_auth_credentials_store='ephemeral'\n[analytics]\nenabled=false\n",
+        )
+        .is_err()
     {
-        let blocked = "无法记录尝试，已暂停";
-        let Ok(db) = journal(&state.data_dir) else {
-            return blocked;
-        };
-        match claim(&db, &owner, now, reset) {
-            Ok(true) => {}
-            Ok(false) => {
-                return if db
-                    .query_row(
-                        "SELECT completed FROM window_starts WHERE owner=?1",
-                        [&owner],
-                        |row| row.get::<_, bool>(0),
-                    )
-                    .unwrap_or(false)
-                {
-                    "本周期已发送"
-                } else {
-                    UNKNOWN
-                }
-            }
-            Err(_) => return blocked,
-        }
+        return "无法初始化隔离目录";
     }
-    if candidate(state, id).ok() != Some((owner.clone(), reset)) || continuation::busy() {
-        return UNKNOWN;
-    }
-    let mut cmd = dir.command(&core);
-    cmd.env("CODEX_HOME", codex_home::resolve_shared_codex_home())
-        .args([
-            "exec",
-            "--ignore-user-config",
-            "--ephemeral",
-            "--skip-git-repo-check",
-            "--sandbox",
-            "read-only",
-            "--web-search",
-            "disabled",
-            "只回复 OK。不要调用工具、读写文件或执行任何命令。",
-        ]);
-    let Ok(mut child) = cmd.spawn() else {
-        return UNKNOWN;
+    let Ok(mut child) = dir
+        .command(&core)
+        .current_dir(&work)
+        .env("CODEX_HOME", &dir.0)
+        .args(["app-server", "--listen", "stdio://"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return "无法启动隔离进程";
     };
-    state.maintenance.monitor.lock().unwrap().window_status =
-        Some((id.into(), "正在发送一次短请求".into()));
-    super::monitor::emit_monitor(app, state, true);
-    match tokio::time::timeout(Duration::from_secs(60), child.wait()).await {
-        Ok(Ok(status)) if status.success() => {
+    let result = async {
+        let Some(mut ch) = Channel::attach(&mut child) else {
+            return "无法连接 Codex";
+        };
+        let Ok(Some(thread)) =
+            tokio::time::timeout(Duration::from_secs(25), prepare(&mut ch, &c, &work)).await
+        else {
+            return "无法建立只读会话，未发送";
+        };
+        let now = util::now_ms();
+        {
+            let Ok(_lease) = state.maintenance.operation() else {
+                return "正在切换账户，稍后检查";
+            };
+            match candidate(state, id) {
+                Err(reason) => return reason,
+                Ok(fresh)
+                    if fresh.token != c.token
+                        || fresh.owner != c.owner
+                        || fresh.reset != c.reset =>
+                {
+                    return "账户已变化，稍后检查"
+                }
+                _ => {}
+            }
+            match journal(&state.data_dir).and_then(|db| claim(&db, &c.owner, now, c.reset)) {
+                Ok(true) => {}
+                Ok(false) => return "已记录，本周期不再发送",
+                Err(_) => return blocked,
+            }
+        }
+        state
+            .maintenance
+            .monitor
+            .lock()
+            .unwrap()
+            .window_status
+            .insert(id.into(), "正在发送一次短请求".into());
+        super::monitor::emit_monitor(app, state, true);
+        if matches!(
+            tokio::time::timeout(Duration::from_secs(60), send_once(&mut ch, &thread)).await,
+            Ok(Some(true))
+        ) {
             if let Ok(db) = journal(&state.data_dir) {
                 let _ = db.execute(
                     "UPDATE window_starts SET completed=1 WHERE owner=?1 AND attempted=?2",
-                    params![owner, now],
+                    params![c.owner, now],
                 );
             }
-            let _ =
-                crate::refresh::refresh_locked(state, id, crate::refresh::Mode::Background).await;
-            "短请求已完成，计时以服务端为准"
-        }
-        _ => {
-            let _ = child.kill().await;
+            "短请求已完成，等待同步"
+        } else {
             UNKNOWN
         }
     }
+    .await;
+    if tokio::time::timeout(Duration::from_secs(2), child.wait())
+        .await
+        .is_err()
+    {
+        let _ = child.kill().await;
+    }
+    result
 }
 
 #[cfg(test)]

@@ -50,12 +50,29 @@ pub(super) fn normalize_vault(value: &Value) -> Result<VaultData, String> {
     for raw in raw_accounts {
         accounts.push(decode_account(raw, &now, &mut seen_ids, &mut seen_spaces)?);
     }
-    let settings = VaultStore::coerce_settings(obj.get("settings").unwrap_or(&Value::Null));
+    let mut settings = VaultStore::coerce_settings(obj.get("settings").unwrap_or(&Value::Null));
     let active_account_id = obj
         .get("activeAccountId")
         .and_then(|v| v.as_str())
         .filter(|id| accounts.iter().any(|a| a.id == *id))
         .map(|s| s.to_string());
+    // Pin the 2.7 opt-in to the account active at migration. Never opt in the rest.
+    if settings.start_five_hour
+        && obj
+            .get("settings")
+            .and_then(|v| v.get("windowAccounts"))
+            .is_none()
+    {
+        settings
+            .window_accounts
+            .extend(active_account_id.iter().cloned());
+    }
+    settings.window_accounts.retain(|id| {
+        accounts
+            .iter()
+            .any(|a| a.id == *id && a.auth_mode == "oauth")
+    });
+    settings.start_five_hour &= !settings.window_accounts.is_empty();
     let resume_point = obj
         .get("resumePoint")
         .and_then(|point| decode_resume(point, &accounts));
@@ -167,7 +184,7 @@ fn decode_resume(rp: &Value, accounts: &[StoredAccount]) -> Option<ResumePoint> 
         return None;
     }
     Some(ResumePoint {
-        context_seal:optional_object(rp,"contextSeal"),
+        context_seal: optional_object(rp, "contextSeal"),
         id: id.to_string(),
         created_at: o
             .get("createdAt")

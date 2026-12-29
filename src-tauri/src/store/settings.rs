@@ -14,6 +14,10 @@ impl VaultStore {
                     .ok_or("自动刷新间隔无效。")?
                     as u32;
             }
+            "windowAccounts" => {
+                settings.window_accounts =
+                    serde_json::from_value(value.clone()).map_err(|_| "账户列表无效。")?
+            }
             "startFiveHour" => settings.start_five_hour = boolean("自动启动窗口设置无效。")?,
             "launchAtLogin" => settings.launch_at_login = boolean("开机启动设置无效。")?,
             "closeToTray" => settings.close_to_tray = boolean("托盘设置无效。")?,
@@ -80,6 +84,20 @@ impl VaultStore {
         let mut next = self.settings.clone();
         for (key, value) in patch.as_object().ok_or("设置内容无效。")? {
             Self::apply_setting(&mut next, key, value)?;
+        }
+        if patch.get("windowAccounts").is_some() || patch.get("startFiveHour").is_some() {
+            next.window_accounts.sort();
+            next.window_accounts.dedup();
+            if next.start_five_hour && next.window_accounts.is_empty() {
+                return Err("请选择要自动启动的账户。".into());
+            }
+            if !next.window_accounts.iter().all(|id| {
+                self.accounts
+                    .iter()
+                    .any(|a| a.id == *id && a.auth_mode == "oauth")
+            }) {
+                return Err("账户已移除或不支持 OAuth，请重新选择。".into());
+            }
         }
         if let Some(plan) = next.unattended.as_mut() {
             if patch.get("unattended").is_some() {

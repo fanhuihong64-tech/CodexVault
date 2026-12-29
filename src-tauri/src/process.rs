@@ -124,7 +124,7 @@ fn is_main_executable_path(file_path: &str) -> bool {
 /// Native process snapshots avoid launching tasklist.exe on every heartbeat
 /// and do not depend on the current console language or code page.
 #[cfg(windows)]
-fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
+pub(crate) fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, GetLastError, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE},
         System::Diagnostics::ToolHelp::{
@@ -176,7 +176,7 @@ fn process_snapshot_contains_test_process() {
 }
 
 #[cfg(not(windows))]
-fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
+pub(crate) fn tasklist_processes() -> Result<Vec<(String, u32)>, String> {
     let out = hidden_command("ps")
         .args(["-axo", "pid=,comm="])
         .output()
