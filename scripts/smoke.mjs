@@ -246,6 +246,14 @@ try {
   assert.equal(await page.locator('.window-list input:checked').count(), 1);
   await click('全选');
   await click('保存选择');
+  await click('管理账户与状态');
+  await click('只看已选');
+  assert.ok((await page.locator('.window-detail[data-tone=live]').count()) > 0);
+  await page.locator('.window-detail small').filter({ hasText: '后检查' }).first().waitFor();
+  await page.locator('.window-reset b').first().waitFor();
+  await page.locator('.window-source[data-live=true]').waitFor();
+  await shot('window-live');
+  await click('取消');
   await windowStart.click();
   await page.locator('.window-start[data-on=false]').waitFor();
   await page.getByText('已完成一轮只读分析', { exact: true }).waitFor({ state: 'hidden', timeout: 7000 });

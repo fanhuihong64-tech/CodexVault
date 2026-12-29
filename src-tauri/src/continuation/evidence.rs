@@ -43,6 +43,19 @@ fn parse(tail: &str, turn: &str) -> Option<i64> {
         let p = &v["payload"];
         match p["type"].as_str()? {
             "turn_aborted" | "task_cancelled" => return None,
+            "task_complete" | "turn_complete" if !p["error"].is_null() => {
+                if failed.is_some()
+                    || p["turn_id"] != turn
+                    || !p["last_agent_message"].is_null()
+                    || !matches!(
+                        p["error"]["codex_error_info"].as_str(),
+                        Some("usage_limit_exceeded" | "usageLimitExceeded")
+                    )
+                {
+                    return None;
+                }
+                failed = Some(util::parse_iso_ms(v["timestamp"].as_str())?);
+            }
             "task_complete" | "turn_complete"
                 if failed.is_none()
                     && p["turn_id"] == turn
@@ -81,6 +94,11 @@ mod tests {
         let end = event(
             serde_json::json!({"type":"task_complete","turn_id":"a","last_agent_message":null}),
         );
+        let nested = event(
+            serde_json::json!({"type":"task_complete","turn_id":"a","error":{"codex_error_info":"usage_limit_exceeded"}}),
+        );
+        assert!(parse(&format!("{start}\n{nested}"), "a").is_some());
+        assert!(parse(&format!("{start}\n{nested}"), "b").is_none());
         let log = format!("{start}\n{error}\n{end}");
         assert!(parse(&log, "a").is_some());
         let settings = event(serde_json::json!({"type":"thread_settings_applied"}));

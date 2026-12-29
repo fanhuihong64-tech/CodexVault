@@ -1,6 +1,6 @@
 <img src="resources/logo.svg" alt="" width="64">
 
-# CodexVault 2.8.0
+# CodexVault 2.9.0
 
 Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看当前账户、各时间窗口的剩余额度、下次重置时间和最近的 Token 用量。
 
@@ -8,7 +8,16 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 
 [极光主题与任务断点](docs/screenshots/aurora.png) · [深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [单账户用量](docs/screenshots/account-usage.png) · [深色指标卡](docs/screenshots/metrics-dark.png) · [网络监测](docs/screenshots/network.png) · [Codex 实时查询](docs/screenshots/live.png)
 
-## 2.8.0 · 多账户窗口与批量添加
+## 2.9.0 · 切换后续接与窗口校时
+
+- 修复原线程带有额外工作目录时，换号后可能停在「已暂停」的问题。恢复会话和开始续接时都只保留授权项目，校验实际写入范围。识别独立错误事件和轮次结束时附带的额度错误。
+- 登录或会话暂未就绪时，发送前最多再核验四次，分别等待 2、5、10、20 秒。总览显示具体暂停原因。对一小时内尚未发送的断点，可以点「核验并续接」。若会话已有新进展、授权不符或已登记发送，不会重放。旧的暂停记录不会阻止后续经核实的新额度中断。
+- 「设置 → 额度 → 管理账户与状态」可筛选已选账户，查看重置计时、下次查询、排队和回执状态。鼠标悬停在校时标记查看估计时差、往返延迟和样本数。校时利用正常额度查询的 HTTPS 响应时间，最近五次有效样本取中位数，过期或系统时钟跳变后回退到本机时间，不修改系统时钟。
+- 同一账户的凭证刷新与额度读取按顺序执行。无人值守续接期间暂停当前账户的后台查询，其他已勾选的非当前账户继续独立监测。重置后若仍返回旧数据，只在短时间内追加有限次数的查询。查询失败逐步延长等待时间。倒计时归零只触发查询，实际启动以最新可用额度和本机去重记录为准。
+
+![各账户重置与检查计时，演示数据](docs/screenshots/window-live.png)
+
+## 多账户窗口与批量添加
 
 [登录添加](docs/screenshots/add.png) · [单账户导出](docs/screenshots/export.png) · [两个自动化开关](docs/screenshots/limits-compact.png) · [选择 5 小时启动账户](docs/screenshots/window-accounts.png) · [批量添加](docs/screenshots/batch.png)
 
@@ -60,7 +69,7 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 ## 安装与升级
 
 1. 升级前建议导出加密备份。无需先卸载。请等待重要的账户切换或无人值守任务结束。
-2. 运行 `CodexVault-Tauri-Setup-2.8.0-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。新版文件就绪后会请求同一安装路径的 CodexVault 退出，确认退出再替换程序。旧版通过 Windows 重启管理器发起正常关闭。2.8 起支持等待程序空闲后退出，不会强制结束 Codex。若旧版拒绝退出，或运行的是另一份便携版，请从托盘退出该程序后重试。也可直接运行 `CodexVault-Tauri-Portable-2.8.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
+2. 运行 `CodexVault-Tauri-Setup-2.9.0-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。新版文件就绪后会请求同一安装路径的 CodexVault 退出，确认退出再替换程序。旧版通过 Windows 重启管理器发起正常关闭。2.8 起支持等待程序空闲后退出，不会强制结束 Codex。若旧版拒绝退出，或运行的是另一份便携版，请从托盘退出该程序后重试。也可直接运行 `CodexVault-Tauri-Portable-2.9.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
 3. 第一次使用时，在「添加账户」选择「登录添加」或「本机扫描」并核对要导入的账户。换机时在「设置 → 备份与恢复」导入 `.cvault` 文件。便携版只免去安装步骤，凭证仍留在 Windows 用户目录。
 4. 先在「账户库」检查登录状态和额度，再确认切换。切换可能关闭并重新启动 Codex，请提前保存正在进行的工作。
 

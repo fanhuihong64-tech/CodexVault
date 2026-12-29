@@ -104,6 +104,10 @@ pub async fn resume_action(
             store.set_resume_point(Some(point))?;
             snapshot = snapshot_from_store(&store);
         }
+        "recheck" => {
+            crate::continuation::recheck(&state,point).await?;
+            snapshot=get_snapshot_inner(&state);
+        }
         "open" | "continue" => {
             if snapshot.active_account_id.as_ref() != Some(&point.to_account_id)
                 || !snapshot

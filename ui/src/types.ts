@@ -133,8 +133,9 @@ export interface TaskCheckpoint {
   archivedFiles: number;
 }
 
-export type ResumeAction = 'resume' | 'dismiss' | 'open' | 'continue';
+export type ResumeAction = 'recheck' | 'resume' | 'dismiss' | 'open' | 'continue';
 export interface ResumePoint {
+  holdReason?: string;
   interruptedTurn?: string;
   id: string;
   createdAt: string;
@@ -170,6 +171,16 @@ export interface VaultSnapshot {
 
 export interface MonitorAccountStatus {
   windowStatus?: string;
+  windowPhase?:
+    | 'active'
+    | 'stale'
+    | 'preparing'
+    | 'sending'
+    | 'confirming'
+    | 'submitted'
+    | 'uncertain'
+    | 'hold';
+  queuePosition?: number;
   id: string;
   name: string;
   live: boolean;
@@ -194,7 +205,16 @@ export interface QuotaHistory {
   fetchedAt: string;
 }
 
+export interface Calibration {
+  offsetMs: number;
+  rttMs: number;
+  sampledMs: number;
+  expiresMs: number;
+  samples: number;
+}
+
 export interface MonitorStatus {
+  quotaClock?: Calibration | null;
   enabled: boolean;
   running: boolean;
   codexRunning: boolean;

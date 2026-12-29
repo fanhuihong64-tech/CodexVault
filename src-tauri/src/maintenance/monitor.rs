@@ -43,17 +43,26 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
         }
         let is_active = active_id.as_deref() == Some(plan.id.as_str());
         let live = plan.live(&settings, is_active, mon.codex_running);
-        let interval = plan.interval(&settings, is_active, mon.codex_running);
+        let interval = plan.interval(
+            &settings,
+            is_active,
+            mon.codex_running,
+            settings.watches(&plan.id),
+        );
         let (name, primary_remaining, secondary_remaining) = infos
             .get(&plan.id)
             .cloned()
             .unwrap_or_else(|| (plan.id.clone(), None, None));
+        let progress = mon
+            .window_status
+            .get(&plan.id)
+            .filter(|_| settings.watches(&plan.id));
         list.push(MonitorAccountStatus {
-            window_status: mon
-                .window_status
-                .get(&plan.id)
-                .filter(|_| settings.watches(&plan.id))
-                .cloned(),
+            window_status: progress.map(|p| p.label().into()),
+            window_phase: progress.map(|p| p.phase().into()),
+            queue_position: progress
+                .and_then(|_| mon.window_queue.iter().position(|id| id == &plan.id))
+                .map(|index| index + 1),
             id: plan.id.clone(),
             name,
             live,
@@ -76,6 +85,7 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
         });
     }
     MonitorStatus {
+        quota_clock: crate::quota_clock::status(),
         enabled: live_secs > 0 || interval_secs > 0 || settings.start_five_hour,
         running: !mon.in_flight.is_empty(),
         codex_running: mon.codex_running,

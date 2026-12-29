@@ -60,11 +60,6 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         return;
     }
     let now = util::now_ms();
-    let (settings, active_id, accounts) = {
-        let store = state.store.lock().unwrap();
-        plan_from_store(&store)
-    };
-
     if !activity::sample(app, state, now).await {
         return;
     }
@@ -72,13 +67,19 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         emit_monitor(app, state, false);
         return;
     }
-    if crate::continuation::dispatch(app, state) {
-        emit_monitor(app, state, false);
-        return;
+    let handoff = crate::continuation::dispatch(app, state);
+    state.maintenance.monitor.lock().unwrap().handoff = handoff;
+    if !handoff {
+        maybe_notify_low_quota(app, state);
+        run_network_guard(app, state, now).await;
     }
-    maybe_notify_low_quota(app, state);
-    run_network_guard(app, state, now).await;
 
+    let (settings, active_id, accounts) = {
+        let store = state.store.lock().unwrap();
+        plan_from_store(&store)
+    };
+
+    let now = util::now_ms();
     let due = due_accounts(
         &mut state.maintenance.monitor.lock().unwrap(),
         &settings,
@@ -87,7 +88,8 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         now,
     );
     if due.is_empty() {
-        if settings.auto_switch_on_low_quota
+        if !handoff
+            && settings.auto_switch_on_low_quota
             && (settings.refresh_interval_min > 0 || settings.live_refresh_secs > 0)
         {
             let check = {
@@ -123,7 +125,11 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         };
         {
             let mut mon = state.maintenance.monitor.lock().unwrap();
-            mon.in_flight.insert(id.clone());
+            if !mon.in_flight.insert(id.clone()) {
+                continue;
+            }
+            mon.next_due.remove(&id);
+            mon.window_recheck.remove(&id);
             mon.last_attempt.insert(id.clone(), util::now_ms());
         }
         emit_monitor(app, state, true);
@@ -131,6 +137,7 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         {
             let mut mon = state.maintenance.monitor.lock().unwrap();
             mon.in_flight.remove(&id);
+            mon.last_attempt.insert(id.clone(), util::now_ms());
 
             mon.record_result(&id, &outcome);
         }
@@ -139,6 +146,14 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
         }
         any_ran = true;
     }
+    let (latest, active, plans) = plan_from_store(&state.store.lock().unwrap());
+    due_accounts(
+        &mut state.maintenance.monitor.lock().unwrap(),
+        &latest,
+        active.as_deref(),
+        &plans,
+        util::now_ms(),
+    );
     let snapshot = service::get_snapshot_inner(state);
     {
         let mut mon = state.maintenance.monitor.lock().unwrap();
@@ -154,7 +169,8 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
     if crate::upgrade::requested() {
         return;
     }
-    if any_ran && (settings.refresh_interval_min > 0 || settings.live_refresh_secs > 0) {
+    if !handoff && any_ran && (settings.refresh_interval_min > 0 || settings.live_refresh_secs > 0)
+    {
         state.maintenance.monitor.lock().unwrap().last_guard_check = now;
         if let Some(outcome) = enforce_quota_guard(app, state).await {
             let _ = app.emit(EVENT_AUTO_SWITCH, &outcome);

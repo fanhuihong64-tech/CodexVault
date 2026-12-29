@@ -11,6 +11,8 @@ pub struct MonitorAccountStatus {
     pub live: bool,
     #[serde(default)]
     pub window_status: Option<String>,
+    pub window_phase: Option<String>,
+    pub queue_position: Option<usize>,
     pub in_flight: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_attempt_at: Option<String>,
@@ -39,6 +41,8 @@ pub struct AppNotification {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorStatus {
+    #[serde(default)]
+    pub quota_clock: Option<crate::quota_clock::Calibration>,
     pub enabled: bool,
     pub running: bool,
     pub codex_running: bool,

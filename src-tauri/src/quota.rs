@@ -58,20 +58,36 @@ fn get_any<'a>(obj: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> 
     None
 }
 
-fn parse_window(raw: Option<&Value>, kind: &str) -> Option<QuotaWindow> {
+fn read_window(raw: Option<&Value>, kind: &str, at: Option<i64>) -> Option<QuotaWindow> {
     let obj = raw?.as_object()?;
     let used_raw = pick_number(get_any(obj, &["used_percent", "usedPercent", "used_percentage", "utilization"]))?;
-    let used_percent = clamp_percent(used_raw);
+    if !(0.0..=100.0).contains(&used_raw) {
+        return None;
+    }
+    // Tiny usage must never become an empty window after display rounding.
+    let used_percent = if used_raw < 0.05 { used_raw } else { clamp_percent(used_raw) };
     let remaining_percent = clamp_percent(100.0 - used_percent);
-    let window_seconds = pick_number(get_any(obj, &["limit_window_seconds", "window_seconds", "window_duration_seconds"]));
-    let resets_at = parse_time_to_iso(get_any(obj, &["reset_at", "resets_at", "reset_time", "resetsAt"]));
+    let window_seconds = pick_number(get_any(obj, &[
+        "limit_window_seconds", "window_seconds", "window_duration_seconds", "windowSeconds", "limitWindowSeconds",
+    ])).or_else(|| pick_number(get_any(obj, &["window_minutes", "windowMinutes"])).map(|m| m * 60.0))
+        .filter(|s| s.is_finite() && *s > 0.0);
+    let absolute = get_any(obj, &["reset_at", "resets_at", "reset_time", "resetsAt", "resetAt"]);
+    let relative = get_any(obj, &["reset_after_seconds", "resetAfterSeconds"]);
+    let resets_at = parse_time_to_iso(absolute).or_else(|| {
+        let seconds = pick_number(relative)?;
+        if !(0.0..=31_536_000.0).contains(&seconds) { return None; }
+        Some(crate::util::date_from_ms(at? + (seconds * 1000.0).round() as i64))
+    });
+    if resets_at.is_none() && (absolute.is_some() || relative.is_some()) {
+        return None;
+    }
     let limit_reached = pick_bool(get_any(obj, &["limit_reached", "limitReached"]));
     Some(QuotaWindow {
         kind: kind.to_string(),
         label: window_label(window_seconds, kind),
         used_percent,
         remaining_percent,
-        window_seconds: window_seconds.filter(|s| *s > 0.0),
+        window_seconds,
         resets_at,
         limit_reached,
     })
@@ -112,14 +128,15 @@ pub fn normalize_usage_response(raw: &Value, fetched_at: &str) -> Result<QuotaSn
             _ => &empty,
         },
     };
-    let primary = parse_window(
-        get(rate, "primary_window").or_else(|| get(rate, "primary")).or_else(|| get(obj, "primary_window")),
-        "primary",
-    );
-    let secondary = parse_window(
-        get(rate, "secondary_window").or_else(|| get(rate, "secondary")).or_else(|| get(obj, "secondary_window")),
-        "secondary",
-    );
+    let at = crate::util::parse_iso_ms(Some(fetched_at)).map(|t| t + crate::quota_clock::offset());
+    let parse_window = |raw: Option<&Value>, kind: &str| read_window(raw, kind, at);
+    let first = get_any(rate, &["primary_window", "primaryWindow", "primary"]).or_else(|| get(obj, "primary_window"));
+    let second = get_any(rate, &["secondary_window", "secondaryWindow", "secondary"]).or_else(|| get(obj, "secondary_window"));
+    let primary = parse_window(first, "primary");
+    let secondary = parse_window(second, "secondary");
+    if (first.is_some() && primary.is_none()) || (second.is_some() && secondary.is_none()) {
+        return Err("额度窗口数据异常，等待重新同步".into());
+    }
 
     let code_review = obj.get("code_review_rate_limit").and_then(|rv| rv.as_object()).and_then(|r| {
         let windows: Vec<QuotaWindow> = [
@@ -631,6 +648,23 @@ pub fn parse_account_check(raw: &Value, account_id: Option<&str>, checked_at: &s
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn relative_clock_and_sub_percent_usage() {
+        let raw = json!({"rate_limit":{
+            "primaryWindow":{"usedPercent":0.01,"windowMinutes":300,"resetAfterSeconds":120},
+            "secondary_window":{"used_percent":0,"window_seconds":604800,"reset_at":"1900000000000","reset_after_seconds":12}
+        }});
+        let q = normalize_usage_response(&raw, "2026-01-01T00:00:00.000Z").unwrap();
+        let w=q.primary.unwrap();
+        assert_eq!(w.window_seconds,Some(18000.0));
+        assert_eq!(w.used_percent,0.01);
+        assert_eq!(w.resets_at.as_deref(),Some("2026-01-01T00:02:00.000Z"));
+        assert_eq!(q.secondary.unwrap().resets_at,Some(crate::util::date_from_ms(1900000000000)));
+        for invalid in [json!({"used_percent":-1}),json!({"used_percent":0,"reset_at":"bad"}),json!({"used_percent":0,"reset_after_seconds":-5})] {
+            assert!(normalize_usage_response(&json!({"rate_limit":{"primary":invalid}}),"2026-01-01T00:00:00Z").is_err());
+        }
+    }
 
     #[test]
     fn usage_parsing() {

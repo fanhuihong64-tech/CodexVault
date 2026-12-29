@@ -61,12 +61,7 @@ pub async fn refresh_accounts(
     let ok_count = outcomes.iter().filter(|(_, result)| result.is_ok()).count() as u32;
     let failed_count = outcomes.len() as u32 - ok_count;
 
-    {
-        let mut mon = state.maintenance.monitor.lock().unwrap();
-        for (id, result) in &outcomes {
-            mon.record_result(id, result);
-        }
-    }
+    state.maintenance.wake.notify_one();
     let auto_switch = if account_id.is_none() {
         enforce_quota_guard(app, &state).await
     } else {
@@ -104,6 +99,14 @@ async fn refresh_many(app: &AppHandle, ids: Vec<String>) -> Vec<(String, Result<
                 let Some(id) = next else { break };
                 let state = app.state::<AppState>();
                 let result = refresh::refresh_locked(&state, &id, Mode::Manual).await;
+                {
+                    let mut mon = state.maintenance.monitor.lock().unwrap();
+                    mon.last_attempt.insert(id.clone(), util::now_ms());
+                    mon.record_result(&id, &result);
+                    if mon.window_status.contains_key(&id) && result.is_ok() {
+                        mon.window_recheck.insert(id.clone());
+                    }
+                }
                 done.push((id, result));
             }
             done

@@ -384,3 +384,23 @@ fn legacy_automatic_window_does_not_expand_to_other_accounts() {
             .start_five_hour
     );
 }
+
+#[test]
+fn restart_preserves_preflight_reasons_but_never_replays_executing() {
+    let (dir, mut store) = fixture();
+    store.save_account(account("A")).unwrap();
+    let mut p = point("A");
+    p.status = "held".into();
+    p.interrupted_turn = Some("original".into());
+    p.hold_reason = Some("等待登录".into());
+    store.commit_switch("A", p.clone()).unwrap();
+    let restored = reload(&dir).resume_point.unwrap();
+    assert_eq!(restored.hold_reason, p.hold_reason);
+    assert_eq!(restored.interrupted_turn, p.interrupted_turn);
+    p.status = "executing".into();
+    p.hold_reason = None;
+    store.set_resume_point(Some(p)).unwrap();
+    let recovered = reload(&dir).resume_point.unwrap();
+    assert_eq!(recovered.status, "uncertain");
+    assert!(recovered.interrupted_turn.is_none());
+}

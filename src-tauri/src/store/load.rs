@@ -17,6 +17,14 @@ impl VaultStore {
                 self.active_account_id = data.active_account_id;
                 self.resume_point = data.resume_point;
                 self.load_warning = None;
+                // No worker survives a restart. Even if saving fails, keep the
+                // in-memory point non-replayable and the durable claim intact.
+                if let Some(point) = self.resume_point.as_mut().filter(|p| p.status == "executing") {
+                    point.status = "uncertain".into();
+                    point.interrupted_turn = None;
+                    let recovered = point.clone();
+                    let _ = self.set_resume_point(Some(recovered));
+                }
             }
             Err(e) => {
                 self.load_warning = Some(format!("{} 保险库已设为只读，请修复后重新加载。", e))

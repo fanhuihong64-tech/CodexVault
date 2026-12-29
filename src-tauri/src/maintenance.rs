@@ -2,7 +2,8 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
+type QueryLock = tokio::sync::Mutex<()>;
 use tokio::sync::RwLock;
 use tokio::sync::RwLockReadGuard;
 use tokio::sync::RwLockWriteGuard;
@@ -43,12 +44,14 @@ struct MonitorState {
     errors: HashMap<String, String>,
     last_process_check: i64,
     codex_running: bool,
+    handoff: bool,
     log_signature: Option<(i64, u64)>,
     rollout_signature: u64,
     last_activity_ms: i64,
     last_monitor_emit: i64,
     last_guard_check: i64,
-    window_status: HashMap<String, String>,
+    window_status: HashMap<String, window_start::Progress>,
+    failures: HashMap<String, u32>,
     window_running: Option<String>,
     window_queue: std::collections::VecDeque<String>,
     window_recheck: HashSet<String>,
@@ -71,8 +74,11 @@ impl MonitorState {
         match result {
             Ok(()) => {
                 self.errors.remove(id);
+                self.failures.remove(id);
             }
             Err(error) => {
+                let failures = self.failures.entry(id.to_owned()).or_default();
+                *failures = (*failures + 1).min(5);
                 self.errors.insert(id.to_owned(), error.clone());
                 self.last_error = Some(error.clone());
             }
@@ -88,6 +94,7 @@ pub struct Maintenance {
     /// Wakes the heartbeat immediately after a settings change or manual refresh.
     pub wake: tokio::sync::Notify,
     gate: RwLock<()>,
+    queries: Mutex<HashMap<String, Weak<QueryLock>>>,
     monitor: Mutex<MonitorState>,
     last_auto_switch: Mutex<Option<AutoSwitchMemory>>,
 }
@@ -97,9 +104,25 @@ impl Maintenance {
         Self {
             wake: tokio::sync::Notify::new(),
             gate: RwLock::new(()),
+            queries: Mutex::default(),
             monitor: Mutex::new(MonitorState::default()),
             last_auto_switch: Mutex::new(None),
         }
+    }
+
+    // Lock before reading tokens. Another query may have already rotated the secret.
+    pub(crate) async fn query(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut queries = self.queries.lock().unwrap();
+            queries.retain(|_, lock| lock.strong_count() > 0);
+            let entry = queries.entry(id.into()).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let lock = Arc::new(QueryLock::default());
+                *entry = Arc::downgrade(&lock);
+                lock
+            })
+        };
+        gate.lock_owned().await
     }
 
     pub fn is_switching(&self) -> bool {

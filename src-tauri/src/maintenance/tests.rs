@@ -173,3 +173,14 @@ fn unattended_only_switches_on_exhaustion_within_granted_accounts() {
     s.auto_switch_on_low_quota = false;
     assert!(!can(&fresh("a", 0.), &fresh("b", 88.), &s, now));
 }
+
+#[tokio::test]
+async fn concurrent_queries_are_isolated_by_account() {
+    let m = super::Maintenance::new();
+    let held = m.query("one").await;
+    let timeout = std::time::Duration::from_millis(30);
+    assert!(tokio::time::timeout(timeout, m.query("one")).await.is_err());
+    assert!(tokio::time::timeout(timeout, m.query("two")).await.is_ok());
+    drop(held);
+    assert!(tokio::time::timeout(timeout, m.query("one")).await.is_ok());
+}

@@ -30,7 +30,7 @@ try {
     const handlers = {};
     const base = {
       revision: 1,
-      meta: { appVersion: '2.8.0', dataDir: 'fixture', encryptionAvailable: true },
+      meta: { appVersion: '2.9.0', dataDir: 'fixture', encryptionAvailable: true },
       settings: { theme: 'light', lowQuotaThreshold: 20 },
       accounts: [],
     };
@@ -139,12 +139,40 @@ try {
         id: 'checkpoint-' + revision,
         createdAt: new Date(Date.now() - age).toISOString(),
         status,
+        holdReason: status === 'held' ? '会话目录或写入权限超出授权范围' : undefined,
         interruptedTurn: status === 'opened' ? 'interrupted' : undefined,
         toAccountId: 'a0',
         toAccountName: 'Fixture',
         task: { title: '任务' + revision, threadId: 'fixture-thread' },
       },
     });
+    window.emitFixture = () =>
+      handlers['vault://monitor']({
+        payload: {
+          enabled: true,
+          accounts: [
+            { id: 'a0', queuePosition: 2 },
+            { id: 'a1' },
+            { id: 'a2', windowStatus: '结果不明，不补发', windowPhase: 'uncertain' },
+            { id: 'a3', inFlight: true },
+            { id: 'a4', windowStatus: '窗口计时中', windowPhase: 'active' },
+          ],
+        },
+      });
+    window.adjustClock = (offsetMs) =>
+      handlers['vault://monitor']({
+        payload: {
+          accounts: [],
+          enabled: false,
+          quotaClock: {
+            sampledMs: Date.now() - 1000,
+            expiresMs: Date.now() + 900000,
+            offsetMs,
+            samples: 2,
+            rttMs: 20,
+          },
+        },
+      });
     window.showCheckpoint = (...args) =>
       handlers['vault://snapshot']({ payload: window.checkpoint(...args) });
     window.injectFixture = (count, revision) => {
@@ -174,7 +202,17 @@ try {
         },
       }));
       handlers['vault://snapshot']({
-        payload: { ...base, revision, accounts, activeAccountId: accounts[0]?.id },
+        payload: {
+          ...base,
+          revision,
+          accounts,
+          activeAccountId: accounts[0]?.id,
+          settings: {
+            ...base.settings,
+            startFiveHour: true,
+            windowAccounts: ['a0', 'a1', 'a2', 'a3', 'a4'],
+          },
+        },
       });
     };
   });
@@ -204,6 +242,20 @@ try {
         ),
       ),
   );
+  await page.evaluate(() => window.adjustClock(60000));
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.balances .clock-digits')?.textContent?.startsWith('04:58:') ||
+      document.querySelector('.balances .clock-digits')?.textContent === '04:59:00',
+  );
+  await page.evaluate(() => window.adjustClock(-60000));
+  await page.waitForFunction(
+    () =>
+      document.querySelector('.balances .clock-digits')?.textContent?.startsWith('05:00:') ||
+      document.querySelector('.balances .clock-digits')?.textContent === '05:01:00',
+  );
+  await page.evaluate(() => window.adjustClock(0));
+  console.log('Positive and negative server clock adjustments reached the hero timer');
   // Simulate sleep through the first deadline without waiting five hours or calling the network.
   await page.evaluate(() => {
     window.realNow = Date.now;
@@ -222,6 +274,24 @@ try {
   await page.getByRole('button', { name: '账户库', exact: true }).click();
   await page.locator('.account .reset-clock.unknown').first().waitFor();
   assert.equal(await page.locator('.account').count(), 150);
+  await page.evaluate(() => window.emitFixture());
+  await page.getByRole('button', { name: /5 小时启动/ }).click();
+  const list = page.locator('.window-list');
+  assert.equal(await list.locator('input').count(), 150);
+  await page.getByRole('button', { name: '只看已选' }).click();
+  assert.equal(await list.locator('input').count(), 5);
+  for (const label of ['排队第 2 位', '需重新授权', '结果不明，不补发', '同步额度中', '窗口计时中']) {
+    assert.ok((await list.innerText()).includes(label));
+  }
+  assert.ok(await list.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  assert.equal(await page.locator('.window-source').innerText(), '本机时间');
+  await page.getByPlaceholder('搜索账户或邮箱').fill('account-2@');
+  assert.equal(await list.locator('input').count(), 1);
+  await page.getByRole('button', { name: '取消', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.patches.length), 0);
+  console.log(
+    '150-account selector, queue, login, ambiguous result, in-flight, local fallback and cancel passed',
+  );
   await page.getByLabel('搜索账户').fill('account-149@');
   await page.waitForFunction(() => document.querySelectorAll('.account').length === 1);
   assert.equal(await page.locator('main').evaluate((el) => el.scrollWidth <= el.clientWidth + 1), true);
@@ -322,6 +392,20 @@ try {
   console.log(
     'Emergency stop disables handoff and switching, closing the login cancels its request and ignores late results',
   );
+  const retry = page.getByRole('button', { name: '核验并续接' });
+  for (const [rev, status, match, age, allowed] of [
+    [48, 'held', true, 5000, true],
+    [49, 'uncertain', true, 5000, false],
+    [50, 'held', true, 3610000, false],
+    [51, 'held', false, 5000, false],
+  ]) {
+    await page.evaluate((args) => window.showCheckpoint(...args), [rev, match, age, status]);
+    await page.getByText('任务' + rev, { exact: true }).waitFor();
+    assert.equal(await retry.count(), allowed ? 1 : 0);
+    if (allowed) await page.getByText(/会话目录或写入权限超出授权范围/).waitFor();
+  }
+  assert.equal(await page.evaluate(() => window.sent.length), 1);
+  console.log('Held checkpoint explains the cause, stale, unconfirmed and mismatched rechecks blocked');
   assert.deepEqual(errors, []);
   console.log('150 accounts, zero quota, long names, search and late snapshot passed');
 } finally {

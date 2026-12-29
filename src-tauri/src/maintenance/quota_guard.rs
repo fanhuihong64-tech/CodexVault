@@ -123,7 +123,7 @@ pub(super) async fn enforce_quota_guard(
             .is_some_and(|p| {
                 matches!(
                     p.status.as_str(),
-                    "queued" | "executing" | "uncertain" | "held"
+                    "queued" | "executing" | "uncertain"
                 )
             })
     {

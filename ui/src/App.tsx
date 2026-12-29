@@ -3,6 +3,7 @@ import { X, CheckCircle2, AlertTriangle, Info, RefreshCw, Copy } from 'lucide-re
 import { useVault } from './hooks/useVault';
 import { tauri } from './api';
 import { accountName, cn, errorMessage } from './lib';
+import { QuotaClock } from './components/ResetTimer';
 import { Shell } from './components/Shell';
 import { IconButton, Modal } from './components/UI';
 import { OverviewPage } from './pages/Overview';
@@ -69,7 +70,7 @@ export function App() {
   };
   const done = () => v.setSwitchResult(null);
   return (
-    <>
+    <QuotaClock.Provider value={v.monitor?.quotaClock ?? null}>
       <div inert={locked}>
         <Shell
           {...accounts}
@@ -284,6 +285,6 @@ export function App() {
           </div>
         ))}
       </div>
-    </>
+    </QuotaClock.Provider>
   );
 }

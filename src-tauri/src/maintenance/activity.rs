@@ -49,6 +49,14 @@ fn codex_log_signature() -> (i64, u64) {
 pub(super) async fn sample(app: &AppHandle, state: &AppState, now: i64) -> bool {
     let sample_signals = {
         let mut mon = state.maintenance.monitor.lock().unwrap();
+        if mon.last_tick_ms.is_some_and(|previous| now < previous) {
+            mon.last_process_check = 0;
+            mon.last_activity_ms = 0;
+            mon.last_guard_check = 0;
+            mon.last_monitor_emit = 0;
+            mon.last_attempt.clear();
+            mon.next_due.clear();
+        }
         mon.tick_count += 1;
         mon.last_tick_ms = Some(now);
         now - mon.last_process_check >= PROCESS_CACHE_MS

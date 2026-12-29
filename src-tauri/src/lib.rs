@@ -20,6 +20,7 @@ pub mod netutil;
 pub mod openai;
 pub mod process;
 pub mod proxy_guard;
+mod quota_clock;
 pub mod quota;
 pub mod quota_history;
 pub mod scanner;

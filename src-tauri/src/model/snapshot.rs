@@ -59,6 +59,8 @@ pub struct ContextSeal {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ResumePoint {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub hold_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_seal: Option<ContextSeal>,
     pub id: String,

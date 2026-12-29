@@ -398,6 +398,7 @@ pub async fn switch(
             &to_name,
         );
         let mut resume = ResumePoint {
+            hold_reason: None,
             interrupted_turn,
             context_seal,
             id: util::new_uuid(),

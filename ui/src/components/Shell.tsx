@@ -1,3 +1,4 @@
+import { useWallTime } from './ResetTimer';
 import { useEffect, useState, useRef, type ReactNode } from 'react';
 import {
   LayoutGrid,
@@ -138,16 +139,8 @@ function Commands({
 }
 
 function Sync({ monitor }: { monitor: MonitorStatus | null }) {
-  const [now, tick] = useState(Date.now);
+  const now = useWallTime();
   const next = monitor?.accounts.find((a) => a.id === monitor.activeAccountId)?.nextRefreshAt;
-  useEffect(() => {
-    if (!next) return;
-    tick(Date.now());
-    const timer = setInterval(() => {
-      if (!document.hidden) tick(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [next]);
   const secs = next ? Math.ceil((Date.parse(next) - now) / 1000) : 0;
   return (
     <span className="sync" title="下次额度同步">

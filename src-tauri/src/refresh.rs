@@ -34,6 +34,7 @@ pub(crate) async fn refresh_locked(
     id: &str,
     mode: Mode,
 ) -> Result<(), String> {
+    let _query = state.maintenance.query(id).await;
     let (account, secret) = {
         let store = state.store.lock().map_err(|_| STORE_UNAVAILABLE)?;
         let account = store.get_account(id).ok_or(REMOVED)?;

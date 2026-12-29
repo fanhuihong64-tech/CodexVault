@@ -1,7 +1,7 @@
 //! Three independent actions: navigate, confirm a read-only turn, or execute a scoped handoff.
 mod unattended;
 mod worker;
-pub(crate) use unattended::{allows, dispatch, exhausted, prepare, project};
+pub(crate) use unattended::{allows, dispatch, exhausted, prepare, project, recheck};
 mod context;
 mod evidence;
 mod followup;

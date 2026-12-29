@@ -133,7 +133,7 @@ let mockSnapshot: VaultSnapshot = {
   meta: {
     dataDir: 'C:\\Users\\Demo\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.8.0',
+    appVersion: '2.9.0',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Demo\\.codex',
     history: {
@@ -840,6 +840,8 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
           live: a.id === mockSnapshot.activeAccountId && mockSnapshot.runtime?.codexProcessRunning === true,
           inFlight: false,
           lastAttemptAt: a.lastSyncedAt,
+          windowPhase: 'active' as const,
+          windowStatus: '窗口计时中',
           nextRefreshAt: new Date(
             Date.now() + (a.id === mockSnapshot.activeAccountId ? 45_000 : 240_000),
           ).toISOString(),
@@ -854,6 +856,13 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         activeAccountId: mockSnapshot.activeAccountId,
         liveIntervalSecs: 60,
         intervalSecs: 300,
+        quotaClock: {
+          sampledMs: Date.now() - 4000,
+          expiresMs: Date.now() + 896000,
+          rttMs: 168,
+          offsetMs: 310,
+          samples: 4,
+        },
         tickCount: 128 + Math.round((Date.now() % 86_400_000) / 60_000),
         revision: mockSnapshot.revision ?? 1,
         lastTickAt: now(),

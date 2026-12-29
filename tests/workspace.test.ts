@@ -1,4 +1,4 @@
-import { resetClock } from '../ui/src/components/ResetTimer';
+import { calibratedTime, resetClock } from '../ui/src/components/ResetTimer';
 import { describe, it, expect, vi } from 'vitest';
 import { singleFlight, newest } from '../ui/src/hooks/useResource';
 import { matches } from '../ui/src/pages/Accounts';
@@ -69,4 +69,13 @@ describe('quota countdown', () => {
     expect(resetClock(0, 3)).toBeNull();
     expect(resetClock(15000, 70000)?.seconds).toBe(0);
   });
+});
+
+it('uses bounded server time for quota only, expiring on sleep and rollback', () => {
+  const c = { sampledMs: 5000, expiresMs: 905000, samples: 3, rttMs: 100, offsetMs: 60000 };
+  expect(calibratedTime(8000, c)).toBe(68000);
+  expect(calibratedTime(8000, { ...c, offsetMs: -1000 })).toBe(7000);
+  for (const now of [4999, 905000, 1905000]) expect(calibratedTime(now, c)).toBe(now);
+  expect(calibratedTime(8000, null)).toBe(8000);
+  expect(calibratedTime(8000, { ...c, offsetMs: NaN })).toBe(8000);
 });

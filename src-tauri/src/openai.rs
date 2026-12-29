@@ -131,10 +131,21 @@ async fn get_json(path: &str, tokens: &AuthTokens) -> Result<Value, OpenAiError>
     if let Some(id) = tokens.account_id.as_deref().filter(|s| !s.is_empty()) {
         req = req.header("ChatGPT-Account-Id", id);
     }
+    let start = crate::util::now_ms();
+    let sent = Instant::now();
     let resp = req.send().await.map_err(map_reqwest_error)?;
     // A proxy or gateway may return HTML or no body. The HTTP status still matters.
     if !resp.status().is_success() {
         return Err(OpenAiError::http(resp.status().as_u16()));
+    }
+    if path == "/backend-api/wham/usage"
+        && resp.url().scheme() == "https"
+        && resp.url().host_str() == Some("chatgpt.com")
+        && resp.headers().get("age").is_none_or(|age| age == "0")
+    {
+        if let Some(date) = resp.headers().get("date").and_then(|v| v.to_str().ok()) {
+            crate::quota_clock::observe(start, sent, date);
+        }
     }
     resp.json().await.map_err(map_reqwest_error)
 }

@@ -3,8 +3,7 @@ use crate::model::Settings;
 use crate::store::VaultStore;
 use std::collections::HashSet;
 
-/// Minimum spacing between two usage reads for one account, even when the
-/// manual refresh is hammered. Token renewal happens inside the same job.
+/// Minimum spacing for automated reads, including after a manual refresh.
 const REFRESH_FLOOR_SECS: u32 = 15;
 
 /// A Codex log write this recent means a turn is in flight right now.
@@ -19,6 +18,7 @@ pub(super) struct AccountPlan {
 }
 
 pub(super) fn plan_from_store(store: &VaultStore) -> (Settings, Option<String>, Vec<AccountPlan>) {
+    let offset = crate::quota_clock::offset();
     (
         store.settings.clone(),
         store.active_account_id.clone(),
@@ -33,7 +33,7 @@ pub(super) fn plan_from_store(store: &VaultStore) -> (Settings, Option<String>, 
                     a.quota.as_ref().and_then(|q| q.primary.as_ref()),
                     a.quota.as_ref().and_then(|q| q.secondary.as_ref()),
                 ]
-                .map(|w| crate::util::parse_iso_ms(w?.resets_at.as_deref())),
+                .map(|w| crate::util::parse_iso_ms(w?.resets_at.as_deref()).map(|t| t - offset)),
             })
             .collect(),
     )
@@ -51,9 +51,15 @@ pub(super) fn effective_interval(settings: &Settings, live: bool) -> u32 {
 }
 
 impl AccountPlan {
-    pub(super) fn interval(&self, settings: &Settings, active: bool, running: bool) -> u32 {
+    pub(super) fn interval(
+        &self,
+        settings: &Settings,
+        active: bool,
+        running: bool,
+        tracked: bool,
+    ) -> u32 {
         let secs = effective_interval(settings, self.live(settings, active, running));
-        if settings.watches(&self.id) && self.status != "reauth" {
+        if tracked && self.status != "reauth" {
             if secs == 0 {
                 300
             } else {
@@ -68,6 +74,24 @@ impl AccountPlan {
     }
 }
 
+const FLOOR_MS: i64 = REFRESH_FLOOR_SECS as i64 * 1000;
+const BATCH: usize = 4;
+
+// After a rollover the service can keep returning the old deadline briefly.
+// Probe only at bounded offsets. Never synthesize a reset or start from a timer.
+fn boundary_due(reset: i64, last: i64, tracked: bool) -> Option<i64> {
+    let offsets: &[i64] = if tracked {
+        &[1000, 16_000, 46_000, 91_000]
+    } else {
+        &[1000]
+    };
+    offsets
+        .iter()
+        .map(|d| reset + d)
+        .find(|at| *at > last)
+        .map(|at| at.max(last + FLOOR_MS))
+}
+
 pub(super) fn due_accounts(
     mon: &mut MonitorState,
     settings: &Settings,
@@ -75,9 +99,14 @@ pub(super) fn due_accounts(
     accounts: &[AccountPlan],
     now: i64,
 ) -> Vec<String> {
-    mon.window_status.retain(|id, _| settings.watches(id));
-    mon.window_recheck.retain(|id| settings.watches(id));
-    mon.window_queue.retain(|id| settings.watches(id));
+    let tracked_ids: HashSet<_> = settings
+        .window_accounts
+        .iter()
+        .filter(|_| settings.start_five_hour)
+        .collect();
+    mon.window_status.retain(|id, _| tracked_ids.contains(id));
+    mon.window_recheck.retain(|id| tracked_ids.contains(id));
+    mon.window_queue.retain(|id| tracked_ids.contains(id));
     let mut due = Vec::new();
     let mut keep = HashSet::new();
     for account in accounts {
@@ -87,62 +116,74 @@ pub(super) fn due_accounts(
         keep.insert(account.id.clone());
         let is_active = active_id == Some(account.id.as_str());
 
-        let interval = account.interval(settings, is_active, mon.codex_running);
-        if interval == 0 {
+        let tracked = tracked_ids.contains(&account.id);
+        let interval = account.interval(settings, is_active, mon.codex_running, tracked);
+        // Keep the active credential stable during a resumed turn. Other authorized
+        // windows use independent sessions and must not wait for a six-hour turn.
+        if interval == 0 || account.status == "reauth" || (mon.handoff && (is_active || !tracked)) {
             mon.next_due.remove(&account.id);
             continue;
         }
-
+        let failed = mon.errors.contains_key(&account.id);
         let interval = interval.max(REFRESH_FLOOR_SECS);
-        let interval = if mon.errors.contains_key(&account.id) {
-            interval.saturating_mul(2).min(900)
-        } else {
-            interval
-        };
         let last = mon.last_attempt.get(&account.id).copied().unwrap_or(0);
-        // One extra refresh at each boundary. The last attempt consumes the deadline
-        // even if the server is late returning the new cycle. Respect manual-only mode.
-        let mut next = last + i64::from(interval) * 1000;
-        if account.status != "reauth" && !mon.errors.contains_key(&account.id) {
-            if let Some(reset) = account
+        // A backwards clock jump must not postpone the next successful sample for hours.
+        let mut next = if last > now || last == 0 {
+            now
+        } else if failed {
+            let factor = 1_u32 << mon.failures.get(&account.id).copied().unwrap_or(1).min(5);
+            last + i64::from(interval.saturating_mul(factor).min(900).max(interval)) * 1000
+        } else {
+            last + i64::from(interval) * 1000
+        };
+        if !failed {
+            if let Some(deadline) = account
                 .resets
                 .iter()
                 .flatten()
-                .filter(|&&at| at >= last)
+                .filter_map(|&r| boundary_due(r, last, tracked))
                 .min()
             {
-                next = next.min((reset + 1000).max(last + i64::from(REFRESH_FLOOR_SECS) * 1000));
+                next = next.min(deadline);
+            }
+            if tracked
+                && (!mon.window_status.contains_key(&account.id)
+                    || mon.window_recheck.contains(&account.id))
+            {
+                next = next.min(last + FLOOR_MS);
+            }
+            if is_active
+                && mon.codex_running
+                && settings.live_refresh_secs > 0
+                && (0..=ACTIVITY_WINDOW_MS).contains(&(now - mon.last_activity_ms))
+            {
+                next = next.min(last + ACTIVITY_MIN_MS);
             }
         }
-        if settings.watches(&account.id)
-            && (!mon.window_status.contains_key(&account.id)
-                || mon.window_recheck.contains(&account.id))
-            && account.status != "reauth"
-        {
-            next = next.min(last + i64::from(REFRESH_FLOOR_SECS) * 1000);
-        }
         mon.next_due.insert(account.id.clone(), next);
-        // Codex is actively producing turns: read the quota again without
-        // waiting for the full interval, debounced so a long turn does not
-        // hammer the usage endpoint.
-        let recently_active = is_active
-            && mon.codex_running
-            && settings.live_refresh_secs > 0
-            && now - mon.last_activity_ms <= ACTIVITY_WINDOW_MS;
-        let activity_due = recently_active && now - last >= ACTIVITY_MIN_MS;
-        if (now >= next || activity_due)
+        if now >= next
+            && !mon.in_flight.contains(&account.id)
             && mon.window_running.as_ref() != Some(&account.id)
             && !mon.window_queue.contains(&account.id)
         {
-            mon.window_recheck.remove(&account.id);
-            due.push(account.id.clone());
+            due.push((
+                if last == 0 { 0 } else { next },
+                !tracked,
+                !is_active,
+                account.id.clone(),
+            ));
         }
     }
     mon.next_due.retain(|id, _| keep.contains(id));
     mon.last_attempt.retain(|id, _| keep.contains(id));
     mon.errors.retain(|id, _| keep.contains(id));
 
-    due
+    mon.failures.retain(|id, _| keep.contains(id));
+    due.sort_unstable();
+    due.into_iter()
+        .take(BATCH)
+        .map(|(_, _, _, id)| id)
+        .collect()
 }
 
 #[cfg(test)]
@@ -197,6 +238,80 @@ mod tests {
     }
 
     #[test]
+    fn stale_boundary_probes_end_and_rollback_recovers() {
+        let reset = 100_000;
+        assert_eq!(boundary_due(reset, 95_000, true), Some(110_000));
+        assert_eq!(boundary_due(reset, 110_000, true), Some(125_000));
+        assert_eq!(boundary_due(reset, 125_000, true), Some(146_000));
+        assert_eq!(boundary_due(reset, 146_000, true), Some(191_000));
+        assert_eq!(boundary_due(reset, 191_000, true), None);
+        let mut m = MonitorState::default();
+        m.last_attempt.insert("a".into(), 9_000_000);
+        assert_eq!(
+            due_accounts(&mut m, &Settings::default(), None, &[oauth()], 500_000),
+            ["a"]
+        );
+    }
+
+    #[test]
+    fn handoff_only_admits_selected_non_active_windows() {
+        let mut m = MonitorState {
+            handoff: true,
+            ..Default::default()
+        };
+        let cfg = Settings {
+            start_five_hour: true,
+            window_accounts: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        let plans = [
+            oauth(),
+            AccountPlan {
+                id: "b".into(),
+                ..oauth()
+            },
+            AccountPlan {
+                id: "c".into(),
+                ..oauth()
+            },
+        ];
+        assert_eq!(
+            due_accounts(&mut m, &cfg, Some("a"), &plans, 400_000),
+            ["b"]
+        );
+        assert!(!m.next_due.contains_key("a") && !m.next_due.contains_key("c"));
+        m.handoff = false;
+        assert_eq!(
+            due_accounts(&mut m, &cfg, Some("a"), &plans, 400_001).len(),
+            3
+        );
+    }
+
+    #[test]
+    fn bounded_batches_do_not_lose_deferred_checks() {
+        let mut m = MonitorState::default();
+        let plans: Vec<_> = (0..9)
+            .map(|i| AccountPlan {
+                id: i.to_string(),
+                ..oauth()
+            })
+            .collect();
+        let cfg = Settings {
+            start_five_hour: true,
+            window_accounts: vec!["8".into()],
+            ..Default::default()
+        };
+        m.window_recheck.insert("8".into());
+        let first = due_accounts(&mut m, &cfg, None, &plans, 400_000);
+        assert_eq!(first.len(), BATCH);
+        assert_eq!(first[0], "8");
+        m.in_flight.extend(first);
+        let second = due_accounts(&mut m, &cfg, None, &plans, 400_001);
+        assert_eq!(second.len(), BATCH);
+        assert!(!second.iter().any(|id| m.in_flight.contains(id)));
+    }
+
+    #[test]
     fn manual_only_and_removed_accounts_do_not_keep_due_times() {
         let settings = Settings {
             refresh_interval_min: 0,
@@ -233,7 +348,10 @@ mod tests {
         assert_eq!(due(&mut state, 130_000), ["a"]);
         state.last_activity_ms = 124_000;
         assert!(due(&mut state, 124_999).is_empty());
-        assert_eq!(due(&mut state, 125_000), ["a"]);
+        assert!(due(&mut state, 125_000).is_empty());
+        state.record_result("a", &Err("offline".into()));
+        assert!(due(&mut state, 159_999).is_empty());
+        assert_eq!(due(&mut state, 160_000), ["a"]);
         state.record_result("a", &Ok(()));
         assert!(state.errors.is_empty());
     }

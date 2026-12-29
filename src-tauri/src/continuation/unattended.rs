@@ -1,5 +1,6 @@
 //! Durable ownership of an interrupted thread. A claim survives replacing the vault
 //! or crashing between sending turn/start and receiving its acknowledgement.
+use super::worker::Pause::{self, Stop, Wait};
 use crate::{
     app_server, capabilities, codex_home, maintenance,
     model::{ResumePoint, StoredAccount, TaskCheckpoint, Unattended},
@@ -119,6 +120,18 @@ pub(crate) async fn prepare(
     if !current(&plan, task, &check, util::now_ms()) {
         return Err(paused.into());
     }
+    // A held pre-send check must not disable every later handoff. It can only
+    // be superseded by a separately verified, newer interruption.
+    if state
+        .store
+        .lock()
+        .unwrap()
+        .resume_point
+        .as_ref()
+        .is_some_and(|p| p.status == "held" && !newer_failure(p, &check))
+    {
+        return Err("原断点仍待核对，已阻止重复切换。".into());
+    }
     let turn = check.turn.ok_or(paused)?;
     let seal =
         super::context::seal(task, &turn).ok_or("会话记录不完整或工具结果未确认，已暂停切换。")?;
@@ -145,6 +158,68 @@ pub(crate) async fn prepare(
         return Err(paused.into());
     }
     Ok((turn, seal))
+}
+
+fn newer_failure(p: &ResumePoint, check: &app_server::ThreadCheck) -> bool {
+    check.quota_failure
+        && check.turn.is_some()
+        && check.turn != p.interrupted_turn
+        && check
+            .ended
+            .zip(util::parse_iso_ms(Some(&p.created_at)))
+            .is_some_and(|(end, created)| end > created)
+}
+
+pub(crate) async fn recheck(state: &AppState, mut p: ResumePoint) -> Result<(), String> {
+    let stale = "断点已过期、授权已变更或原任务已有进展，请打开会话核对。";
+    let created = util::parse_iso_ms(Some(&p.created_at)).ok_or(stale)?;
+    if p.status != "held"
+        || !(0..=MAX_AGE).contains(&(util::now_ms() - created))
+        || !authorized(state, &p, "held")
+        || !super::context::unchanged(&p.task, p.context_seal.as_ref().ok_or(stale)?)
+    {
+        return Err(stale.into());
+    }
+    let account = state
+        .store
+        .lock()
+        .unwrap()
+        .get_account(&p.to_account_id)
+        .ok_or(stale)?;
+    let (_, check) = super::inspect(&p, &account).await?;
+    let id = p.task.thread_id.as_deref().ok_or(stale)?;
+    let turn = check.turn.as_deref().ok_or(stale)?;
+    if !check.quota_failure
+        || check.cwd != p.task.cwd
+        || p.interrupted_turn.as_deref().is_some_and(|old| old != turn)
+        || !check
+            .ended
+            .is_some_and(|end| end <= created && created - end <= MAX_AGE)
+        || journal(&state.data_dir)?
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM claims WHERE thread=?1 AND turn=?2)",
+                [id, turn],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap_or(true)
+        || !authorized(state, &p, "held")
+    {
+        return Err(stale.into());
+    }
+    let mut store = state.store.lock().unwrap();
+    if !store
+        .resume_point
+        .as_ref()
+        .is_some_and(|old| old.id == p.id && old.status == "held")
+    {
+        return Err(stale.into());
+    }
+    p.status = "queued".into();
+    p.hold_reason = None;
+    p.interrupted_turn = check.turn;
+    store.set_resume_point(Some(p))?;
+    state.maintenance.wake.notify_one();
+    Ok(())
 }
 
 pub(super) fn authorized(state: &AppState, p: &ResumePoint, status: &str) -> bool {
@@ -176,39 +251,55 @@ pub(super) fn commit_start(
     app: &tauri::AppHandle,
     state: &AppState,
     p: &ResumePoint,
-) -> Option<()> {
+) -> Result<(), Pause> {
     let now = util::now_ms();
-    let created = util::parse_iso_ms(Some(&p.created_at))?;
-    if !(0..=MAX_AGE).contains(&(now - created)) || super::busy() || !authorized(state, p, "queued")
-    {
-        return None;
+    let invalid = Stop("续接授权已变更或断点已过期");
+    let created = util::parse_iso_ms(Some(&p.created_at)).ok_or(invalid)?;
+    if !(0..=MAX_AGE).contains(&(now - created)) || !authorized(state, p, "queued") {
+        return Err(invalid);
     }
-    if !super::context::unchanged(&p.task, p.context_seal.as_ref()?) {
-        return None;
+    if super::busy() {
+        return Err(Wait("等待当前任务结束"));
     }
-    let runtime = service::get_snapshot_inner(state).runtime?;
+    if !super::context::unchanged(&p.task, p.context_seal.as_ref().ok_or(invalid)?) {
+        return Err(Stop("会话已有新内容或原始记录不完整"));
+    }
+    let runtime = service::get_snapshot_inner(state)
+        .runtime
+        .ok_or(Wait("等待本机登录状态"))?;
     if !runtime.auth_matches_active || !runtime.token_usable {
-        return None;
+        return Err(Wait("等待目标账户登录生效"));
     }
     {
         let mut store = state.store.lock().unwrap();
-        let plan = store.settings.unattended.as_ref()?;
+        let plan = store.settings.unattended.as_ref().ok_or(invalid)?;
         if plan.since > created
             || !store.settings.auto_switch_on_low_quota
-            || !store
-                .resume_point
-                .as_ref()
-                .is_some_and(|v| v.id == p.id && v.status == "queued")
+            || store.active_account_id.as_ref() != Some(&p.to_account_id)
+            || !store.resume_point.as_ref().is_some_and(|v| {
+                v.id == p.id && v.status == "queued" && v.interrupted_turn == p.interrupted_turn
+            })
         {
-            return None;
+            return Err(invalid);
         }
-        claim(&state.data_dir, p).ok()?;
+        claim(&state.data_dir, p).map_err(|_| Stop("无法安全登记或本轮已登记，已阻止重发"))?;
         let mut next = p.clone();
+        next.hold_reason = None;
         next.status = "executing".into();
-        store.set_resume_point(Some(next)).ok()?;
+        store
+            .set_resume_point(Some(next))
+            .map_err(|_| Stop("无法保存执行状态，已阻止重发"))?;
     }
     publish(app, state);
-    Some(())
+    Ok(())
+}
+
+fn retry_delay(result: &Result<Option<bool>, Pause>, attempt: usize) -> Option<u64> {
+    if matches!(result, Err(Wait(_))) {
+        [2, 5, 10, 20].get(attempt).copied()
+    } else {
+        None
+    }
 }
 
 // The worker holds a read lease throughout the turn. Switches and network
@@ -255,24 +346,55 @@ pub(crate) fn dispatch(app: &tauri::AppHandle, state: &AppState) -> bool {
         {
             return;
         }
-        let result = super::worker::run(&app, &state, &point).await;
+        let mut attempt = 0;
+        let result = loop {
+            let result = super::worker::run(&app, &state, &point).await;
+            let Some(delay) = retry_delay(&result, attempt) else {
+                break result;
+            };
+            attempt += 1;
+            if let Err(reason) = result {
+                let mut store = state.store.lock().unwrap();
+                let Some(mut next) = store
+                    .resume_point
+                    .clone()
+                    .filter(|p| p.id == point.id && p.status == "queued")
+                else {
+                    return;
+                };
+                next.hold_reason = Some(format!(
+                    "{} · {} 秒后重查 ({}/4)",
+                    reason.reason(),
+                    delay,
+                    attempt
+                ));
+                if store.set_resume_point(Some(next)).is_err() {
+                    return;
+                }
+            }
+            publish(&app, &state);
+            tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+        };
         let reopen = {
             let mut store = state.store.lock().unwrap();
             let Some(mut next) = store.resume_point.clone().filter(|v| v.id == point.id) else {
                 return;
             };
             next.status = match (next.status.as_str(), result) {
-                ("executing", Some(true)) => "finished",
-                ("executing", Some(false)) => "interrupted",
-                ("executing", None) => "uncertain",
+                ("executing", Ok(Some(true))) => "finished",
+                ("executing", Ok(Some(false))) => "interrupted",
+                ("executing", _) => "uncertain",
                 _ => "held",
             }
             .into();
-            next.interrupted_turn = None;
+            next.hold_reason = result.err().map(|r| r.reason().into());
+            if next.status != "held" {
+                next.interrupted_turn = None;
+            }
             if store.set_resume_point(Some(next)).is_err() {
                 return;
             }
-            store.settings.reopen_thread_after_switch && result == Some(true)
+            store.settings.reopen_thread_after_switch && matches!(result, Ok(Some(true)))
         };
         publish(&app, &state);
         if reopen
@@ -290,6 +412,40 @@ pub(crate) fn dispatch(app: &tauri::AppHandle, state: &AppState) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_hold_only_yields_to_a_new_verified_interruption() {
+        let p = ResumePoint {
+            created_at: util::date_from_ms(1_800_000_000_000),
+            interrupted_turn: Some("old".into()),
+            ..Default::default()
+        };
+        let mut c = app_server::ThreadCheck {
+            readable: true,
+            login_matches: true,
+            cwd: None,
+            quota_failure: true,
+            turn: Some("new".into()),
+            ended: Some(1_799_999_999_999),
+        };
+        assert!(!newer_failure(&p, &c));
+        c.ended = Some(1_800_000_000_001);
+        assert!(newer_failure(&p, &c));
+        c.turn = p.interrupted_turn.clone();
+        assert!(!newer_failure(&p, &c));
+    }
+    #[test]
+    fn retry_only_before_send_and_only_for_transient_results() {
+        assert_eq!(retry_delay(&Err(Wait("login")), 0), Some(2));
+        assert_eq!(retry_delay(&Err(Wait("login")), 4), None);
+        for r in [
+            Err(Stop("scope")),
+            Ok(None),
+            Ok(Some(false)),
+            Ok(Some(true)),
+        ] {
+            assert_eq!(retry_delay(&r, 0), None);
+        }
+    }
     #[test]
     fn claim_survives_restart_and_different_switch_id() {
         let root = std::env::temp_dir().join(util::new_uuid());

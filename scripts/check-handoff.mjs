@@ -60,7 +60,13 @@ const events = [
   },
   {
     type: 'event_msg',
-    payload: { type: 'error', message: 'fixture interruption', codex_error_info: 'usage_limit_exceeded' },
+    payload: {
+      type: 'task_complete',
+      turn_id: interrupted,
+      last_agent_message: null,
+      error: { message: 'fixture interruption', codex_error_info: 'usage_limit_exceeded' },
+      completed_at: Math.floor(Date.now() / 1000),
+    },
   },
 ];
 const file = join(
@@ -182,9 +188,36 @@ async function call(method, params) {
   }
 }
 try {
-  await call('initialize', { clientInfo: { name: 'codexvault', version: 'test' } });
+  await call('initialize', {
+    capabilities: { experimentalApi: true },
+    clientInfo: { name: 'codexvault', version: 'test' },
+  });
   child.stdin.write('{"method":"initialized"}\n');
+  const aux = join(home, 'visualizations');
+  await mkdir(aux);
+  const full = await call('thread/resume', {
+    threadId,
+    modelProvider: 'fixture',
+    excludeTurns: true,
+    approvalPolicy: 'never',
+    sandbox: 'workspace-write',
+    runtimeWorkspaceRoots: [cwd, aux],
+  });
+  assert.ok(full.sandbox.writableRoots.includes(aux));
+  await call('thread/unsubscribe', { threadId });
+  await new Promise((r) => setTimeout(r, 1500));
+  const inherited = await call('thread/resume', {
+    threadId,
+    modelProvider: 'fixture',
+    excludeTurns: true,
+    approvalPolicy: 'never',
+    sandbox: 'workspace-write',
+  });
+  assert.ok(inherited.sandbox.writableRoots.includes(aux));
+  await call('thread/unsubscribe', { threadId });
+  await new Promise((r) => setTimeout(r, 1500));
   const response = await call('thread/resume', {
+    runtimeWorkspaceRoots: [cwd],
     threadId,
     modelProvider: 'fixture',
     excludeTurns: true,
@@ -193,6 +226,9 @@ try {
   });
   assert.equal(response.modelProvider, 'fixture');
   assert.equal(response.thread.id, threadId);
+  assert.deepEqual(response.runtimeWorkspaceRoots, [cwd]);
+  console.log('Reproduced inherited visualization root, restricted resume to the single authorized project.');
+  assert.ok(response.sandbox.writableRoots.every((root) => root === cwd));
   assert.equal(response.sandbox.type, 'workspaceWrite');
   assert.equal(response.sandbox.networkAccess, false);
   const latest = await call('thread/turns/list', {
@@ -202,9 +238,11 @@ try {
     limit: 1,
   });
   assert.equal(latest.data[0].id, interrupted);
+  assert.equal(latest.data[0].error.codexErrorInfo, 'usageLimitExceeded');
   const result = await call('turn/start', {
     threadId,
     clientUserMessageId: randomUUID(),
+    runtimeWorkspaceRoots: [cwd],
     cwd,
     approvalPolicy: 'never',
     sandboxPolicy: {
@@ -294,8 +332,8 @@ try {
         config: { web_search: 'disabled' },
       });
       assert.equal(started.sandbox.type, 'readOnly');
-      assert.equal(started.approvalPolicy,'never');
-      assert.notEqual(started.sandbox.networkAccess,true);
+      assert.equal(started.approvalPolicy, 'never');
+      assert.notEqual(started.sandbox.networkAccess, true);
       assert.equal(started.thread.ephemeral, true);
       const tid = started.thread.id,
         marker = randomUUID(),
@@ -331,6 +369,7 @@ try {
 } finally {
   clearTimeout(timer);
   child.stdin.end();
+  child.kill();
   server.close();
   server.closeAllConnections();
 }

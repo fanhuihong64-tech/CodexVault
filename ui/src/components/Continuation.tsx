@@ -28,11 +28,11 @@ export function Continuation({
     unconfirmed: '结果待核对 · 不会重试',
     opened: '已请求打开原会话',
     executing: '无人值守 · 正在继续原任务',
-    queued: '正在核验原会话与项目',
+    queued: point.holdReason || '正在核验原会话与项目',
     finished: '自动续接已完成一轮',
     interrupted: '再次耗尽额度 · 等待可用账户',
     uncertain: '结果待核对 · 不会重发',
-    held: '续接已暂停 · 请核对会话与写入权限',
+    held: '已暂停 · ' + (point.holdReason || '上次未发送，需重新核验'),
   };
   const status = busy
     ? '正在处理断点…'
@@ -52,10 +52,21 @@ export function Continuation({
         <b className="ellipsis" title={title}>
           {title}
         </b>
-        <span className="ellipsis" role="status">
+        <span className="ellipsis" role="status" title={status}>
           {status} · {point.toAccountName}
         </span>
       </div>
+      {point.status === 'held' && matches && age >= 0 && age <= 3600000 && (
+        <button
+          className="btn btn--sm btn--primary"
+          title="确认仍是原中断轮次且未发送过后，继续执行项目任务"
+          disabled={busy}
+          onClick={() => resume(point, 'recheck')}
+        >
+          <Play size={13} />
+          核验并续接
+        </button>
+      )}
       {canRun && (
         <button className="btn btn--sm btn--primary" disabled={busy || inFlight} onClick={() => ask(true)}>
           <Play size={13} />

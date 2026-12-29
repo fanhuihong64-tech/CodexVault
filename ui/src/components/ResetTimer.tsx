@@ -1,4 +1,5 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
+import type { Calibration } from '../types';
 import { formatDateTime } from '../lib';
 
 // All timers share a wall clock. Re-sample after sleep instead of counting ticks.
@@ -30,6 +31,21 @@ function subscribe(update: () => void) {
 }
 const now = () => sampled;
 export const useWallTime = () => useSyncExternalStore(subscribe, now);
+export const QuotaClock = createContext<Calibration | null>(null);
+export function calibratedTime(local: number, calibration?: Calibration | null) {
+  if (
+    !calibration ||
+    local < calibration.sampledMs ||
+    local >= calibration.expiresMs ||
+    !Number.isFinite(calibration.offsetMs) ||
+    Math.abs(calibration.offsetMs) > 86400000
+  )
+    return local;
+  return local + calibration.offsetMs;
+}
+export function useQuotaTime() {
+  return calibratedTime(useWallTime(), useContext(QuotaClock));
+}
 const two = (value: number) => String(value).padStart(2, '0');
 export function resetClock(end: number, at: number) {
   if (!Number.isFinite(end) || end <= 0) return null;
@@ -66,7 +82,7 @@ function Clock({
   windowSeconds?: number;
   hero: boolean;
 }) {
-  const { seconds, days, clock } = resetClock(end, useWallTime())!;
+  const { seconds, days, clock } = resetClock(end, useQuotaTime())!;
   const fraction = windowSeconds && windowSeconds > 0 ? Math.min(1, seconds / windowSeconds) : undefined;
   const label = seconds ? (days ? days + ' 天 ' : '') + clock + ' 后重置' : '已到重置时间，等待最新额度';
   return (

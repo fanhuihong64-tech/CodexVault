@@ -184,6 +184,7 @@ fn decode_resume(rp: &Value, accounts: &[StoredAccount]) -> Option<ResumePoint> 
         return None;
     }
     Some(ResumePoint {
+        hold_reason: opt_nonempty_str(rp, "holdReason"),
         context_seal: optional_object(rp, "contextSeal"),
         id: id.to_string(),
         created_at: o

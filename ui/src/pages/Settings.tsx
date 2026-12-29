@@ -383,7 +383,7 @@ export function SettingsPage({
                 </small>
               </div>
               <Pill tone={monitor?.enabled ? 'ok' : 'neutral'} dot>
-                {monitor?.enabled ? `${activeLane?.intervalSecs ?? monitor.intervalSecs}s` : '手动'}
+                {activeLane?.intervalSecs ? activeLane.intervalSecs + 's' : monitor?.enabled ? '按账户' : '手动'}
               </Pill>
             </div>
             <div className="settings-field">
