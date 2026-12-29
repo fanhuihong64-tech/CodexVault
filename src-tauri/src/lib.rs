@@ -28,6 +28,7 @@ pub mod service;
 mod shell_icons;
 pub mod store;
 pub mod totp;
+mod isolated;
 pub mod util;
 
 use service::AppState;
@@ -170,6 +171,10 @@ pub fn run() {
             service::resume_action,
             service::update_settings,
             service::totp_code,
+            service::set_totp,
+            service::preview_totp,
+            isolated::browser_login,
+            isolated::cancel_browser_login,
             service::open_codex,
             service::close_codex,
             service::repair_codex_network,
@@ -183,6 +188,7 @@ pub fn run() {
             service::open_codex_home,
             service::report_client_error,
             backup::backup_export,
+            backup::export_account,
             backup::backup_pick_file,
             backup::backup_import,
             backup::backup_passphrase_status,

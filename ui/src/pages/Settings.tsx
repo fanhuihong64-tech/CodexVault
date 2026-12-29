@@ -1,3 +1,4 @@
+import { WindowStart } from '../components/WindowStart';
 import { Unattended } from '../components/Unattended';
 import { useEffect, useState } from 'react';
 import {
@@ -115,7 +116,11 @@ export function SettingsPage({
       }
       const result = await tauri.backupImport(text, passphrase.trim() || undefined);
       onRestore(result.snapshot);
-      setRemembered(true);
+      setPassphrase('');
+      void tauri
+        .backupPassphraseStatus()
+        .then((status) => setRemembered(status.hasPassphrase))
+        .catch(() => undefined);
       setBackupNote({
         tone: 'ok',
         text: `恢复完成：新增 ${result.importedCount} 个账户，更新 ${result.updatedCount} 个账户。`,
@@ -350,7 +355,7 @@ export function SettingsPage({
                 </h3>
               </div>
               <Pill tone="neutral">
-                {s.refreshIntervalMin === 0 ? '仅手动' : `每 ${s.refreshIntervalMin} 分钟`}
+                {s.refreshIntervalMin === 0 ? '全库手动' : `每 ${s.refreshIntervalMin} 分钟`}
               </Pill>
             </div>
             <div
@@ -374,11 +379,15 @@ export function SettingsPage({
                 </small>
               </div>
               <Pill tone={monitor?.enabled ? 'ok' : 'neutral'} dot>
-                {monitor?.enabled
-                  ? `${activeLane?.live ? monitor.liveIntervalSecs : monitor.intervalSecs}s`
-                  : '手动'}
+                {monitor?.enabled ? `${activeLane?.intervalSecs ?? monitor.intervalSecs}s` : '手动'}
               </Pill>
             </div>
+            <WindowStart
+              checked={!!s.startFiveHour}
+              status={monitor?.activeAccountId === snapshot.activeAccountId ? monitor?.windowStatus : null}
+              saving={saving}
+              update={(v) => onUpdate({ startFiveHour: v })}
+            />
             <div className="settings-field">
               <div className="settings-field__label">
                 <strong>当前账户刷新间隔</strong>
@@ -495,7 +504,7 @@ export function SettingsPage({
             <div className="settings-field">
               <div className="settings-field__label">
                 <strong>备份密码</strong>
-                <span>至少 8 位。成功后本机会记住密码，可随时清除。</span>
+                <span>至少 8 位。单账户文件请填写独立密码，本机不会记住该密码。</span>
               </div>
               <input
                 type="password"

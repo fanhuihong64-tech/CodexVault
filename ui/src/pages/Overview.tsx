@@ -86,6 +86,7 @@ function Usage({ revision, open }: { revision?: number; open: () => void }) {
 export function OverviewPage(
   p: AccountsProps & {
     go: (key: PageKey) => void;
+    stop:()=>void;
     resuming: boolean;
     resume: (point: ResumePoint, action: ResumeAction) => void;
   },
@@ -111,6 +112,7 @@ export function OverviewPage(
           key={point.id}
           point={point}
           busy={p.resuming}
+          stop={s.settings.unattended?p.stop:undefined}
           resume={p.resume}
           matches={
             point.toAccountId === s.activeAccountId && !!s.runtime?.authMatchesActive && s.runtime.tokenUsable

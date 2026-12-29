@@ -5,6 +5,7 @@ import './styles/workspace.css';
 import './styles/details.css';
 import './styles/motion.css';
 import './styles/aurora.css';
+import './styles/enrollment.css';
 import { App } from './App';
 
 function syncMotion() {

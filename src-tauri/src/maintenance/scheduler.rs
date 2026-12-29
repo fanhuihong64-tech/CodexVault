@@ -104,6 +104,12 @@ async fn run_tick(app: &AppHandle, state: &AppState) {
 
             mon.record_result(&id, &outcome);
         }
+        if settings.start_five_hour && active_id.as_ref() == Some(&id) {
+            let status = if outcome.is_ok() {
+                super::window_start::after_sync(app, state, &id).await
+            } else { "同步失败，等待下次检查" };
+            state.maintenance.monitor.lock().unwrap().window_status = Some((id.clone(),status.into()));
+        }
         any_ran = true;
     }
     let snapshot = service::get_snapshot_inner(state);

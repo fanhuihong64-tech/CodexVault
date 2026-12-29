@@ -1,6 +1,8 @@
+import { BrowserLogin } from './BrowserLogin';
 import { useEffect, useState } from 'react';
 import {
   ClipboardPaste,
+  Fingerprint,
   FileJson,
   KeyRound,
   Laptop,
@@ -20,10 +22,10 @@ interface Props {
   onDone: (result: AddResult) => void;
 }
 
-type Tab = 'scan' | 'json' | 'manual';
+type Tab = 'login' | 'scan' | 'json' | 'manual';
 
 export function AddAccountModal({ open, onClose, onDone }: Props) {
-  const [tab, setTab] = useState<Tab>('scan');
+  const [tab, setTab] = useState<Tab>('login');
   const [scan, setScan] = useState<ScanResult | null>(null);
   const [scanning, setScanning] = useState(false);
   const [importingId, setImportingId] = useState<string | null>(null);
@@ -52,8 +54,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
   useEffect(() => {
     if (!open) return;
     setError(null);
-    setTab('scan');
-    void runScan();
+    setTab('login');
   }, [open]);
 
   const importCandidate = async (candidate: LocalCandidate) => {
@@ -124,7 +125,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
       subtitle="凭证加密保存在本机"
       size="lg"
       footer={
-        tab === 'json' ? (
+        tab === 'login' ? null : tab === 'json' ? (
           <>
             <button type="button" className="btn btn--ghost" disabled={submitting} onClick={onClose}>
               取消
@@ -169,50 +170,40 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
         )
       }
     >
-      <div className="add-tabs" role="tablist">
-        <button
-          type="button"
-          disabled={submitting || !!importingId}
-          className={cn('add-tab', tab === 'scan' && 'is-active')}
-          onClick={() => {
-            setTab('scan');
-            setError(null);
-          }}
-        >
-          <Laptop size={15} />
-          <span>
-            <strong>本机扫描</strong>
-          </span>
-        </button>
-        <button
-          type="button"
-          disabled={submitting || !!importingId}
-          className={cn('add-tab', tab === 'json' && 'is-active')}
-          onClick={() => {
-            setTab('json');
-            setError(null);
-          }}
-        >
-          <FileJson size={15} />
-          <span>
-            <strong>粘贴 auth.json</strong>
-          </span>
-        </button>
-        <button
-          type="button"
-          disabled={submitting || !!importingId}
-          className={cn('add-tab', tab === 'manual' && 'is-active')}
-          onClick={() => {
-            setTab('manual');
-            setError(null);
-          }}
-        >
-          <KeyRound size={15} />
-          <span>
-            <strong>手动令牌</strong>
-          </span>
-        </button>
+      <div className="add-tabs" aria-label="添加方式">
+        {(
+          [
+            ['login', '登录添加', Fingerprint],
+            ['scan', '本机扫描', Laptop],
+            ['json', '导入 JSON', FileJson],
+            ['manual', '手动令牌', KeyRound],
+          ] as const
+        ).map(([id, title, Icon]) => (
+          <button
+            key={id}
+            type="button"
+            disabled={submitting || !!importingId}
+            aria-pressed={tab === id}
+            className={cn('add-tab', tab === id && 'is-active')}
+            onClick={() => {
+              setTab(id);
+              setError(null);
+              if (id === 'scan' && !scan && !scanning) void runScan();
+            }}
+          >
+            <Icon size={16} />
+            <strong>{title}</strong>
+          </button>
+        ))}
       </div>
+      {tab === 'login' && (
+        <BrowserLogin
+          done={(result) => {
+            onDone(result);
+            onClose();
+          }}
+        />
+      )}
 
       {error ? (
         <div className="form-error">
@@ -226,10 +217,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
             <summary>扫描位置</summary>
             <div className="scan-paths">
               {(scan?.paths || []).map((path) => (
-                <div
-                  key={path.path}
-                  className={cn('scan-path', path.exists && path.readable && 'is-found')}
-                >
+                <div key={path.path} className={cn('scan-path', path.exists && path.readable && 'is-found')}>
                   <span className="scan-path__dot" />
                   <div>
                     <strong>{path.origin}</strong>
@@ -311,7 +299,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
             <div className="scan-empty">
               <ScanSearch size={22} />
               <strong>没有扫描到本机 Codex 登录</strong>
-              <span>请确认已登录 Store 版 Codex 或 CLI，也可以改用「粘贴 auth.json / 手动令牌」。</span>
+              <span>可改用登录添加，或导入 auth.json。</span>
             </div>
           )}
         </div>
@@ -319,11 +307,41 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
 
       {tab === 'json' && (
         <div className="add-form">
+          <label className="json-picker">
+            <input
+              type="file"
+              aria-label="选择凭证文件"
+              accept=".json,application/json"
+              disabled={submitting}
+              onChange={async (e) => {
+                const file = e.currentTarget.files?.[0];
+                e.currentTarget.value = '';
+                if (!file) return;
+                setRaw('');
+                if (file.size > 1_000_000) {
+                  setError('请选择不超过 1 MB 的文件。');
+                  return;
+                }
+                setSubmitting(true);
+                try {
+                  setRaw(await file.text());
+                  setError(null);
+                } catch {
+                  setError('文件读取失败。');
+                } finally {
+                  setSubmitting(false);
+                }
+              }}
+            />
+            <Upload size={18} /> 选择凭证文件 <small>JSON · 1 MB</small>
+          </label>
           <label>
-            <span>auth.json 内容</span>
+            <span>或粘贴 auth.json</span>
             <textarea
-              className="mono"
-              rows={9}
+              className="mono secret-text"
+              autoComplete="off"
+              spellCheck={false}
+              rows={5}
               value={raw}
               onChange={(e) => setRaw(e.target.value)}
               placeholder={
@@ -334,11 +352,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
           <div className="form-grid">
             <label>
               <span>账户标签（可选）</span>
-              <input
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="例如：主力账户"
-              />
+              <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：主力账户" />
             </label>
             <label>
               <span>备注（可选）</span>
@@ -350,8 +364,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
             </label>
           </div>
           <div className="form-hint">
-            <ClipboardPaste size={14} /> 支持完整 auth.json 或仅包含 tokens
-            的对象；未识别的字段会在切换账户时保留。
+            <ClipboardPaste size={14} /> 支持单账户、嵌套凭证和 Bearer 令牌。
           </div>
         </div>
       )}
@@ -361,11 +374,7 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
           <div className="form-grid">
             <label>
               <span>账户标签（可选）</span>
-              <input
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder="例如：Ops 备用"
-              />
+              <input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="例如：Ops 备用" />
             </label>
             <label>
               <span>备注（可选）</span>
@@ -381,7 +390,9 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
               Access Token <em>*</em>
             </span>
             <textarea
-              className="mono"
+              className="mono secret-text"
+              autoComplete="off"
+              spellCheck={false}
               rows={3}
               value={accessToken}
               onChange={(e) => setAccessToken(e.target.value)}
@@ -392,7 +403,9 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
             <label>
               <span>Refresh Token</span>
               <textarea
-                className="mono"
+                className="mono secret-text"
+                autoComplete="off"
+                spellCheck={false}
                 rows={2}
                 value={refreshToken}
                 onChange={(e) => setRefreshToken(e.target.value)}
@@ -402,7 +415,9 @@ export function AddAccountModal({ open, onClose, onDone }: Props) {
             <label>
               <span>ID Token</span>
               <textarea
-                className="mono"
+                className="mono secret-text"
+                autoComplete="off"
+                spellCheck={false}
                 rows={2}
                 value={idToken}
                 onChange={(e) => setIdToken(e.target.value)}

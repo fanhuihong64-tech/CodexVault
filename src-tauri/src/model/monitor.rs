@@ -37,6 +37,8 @@ pub struct AppNotification {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorStatus {
+    #[serde(default)]
+    pub window_status: Option<String>,
     pub enabled: bool,
     pub running: bool,
     pub codex_running: bool,

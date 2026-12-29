@@ -30,7 +30,7 @@ try {
     const handlers = {};
     const base = {
       revision: 1,
-      meta: { appVersion: '2.6.0', dataDir: 'fixture', encryptionAvailable: true },
+      meta: { appVersion: '2.7.0', dataDir: 'fixture', encryptionAvailable: true },
       settings: { theme: 'light', lowQuotaThreshold: 20 },
       accounts: [],
     };
@@ -43,6 +43,20 @@ try {
       core: {
         async invoke(command, args) {
           if (command === 'get_snapshot') return base;
+          if (command === 'update_settings') {
+            window.patches.push(args.patch);
+            return window.checkpoint(46, true, 5000, 'uncertain');
+          }
+          if (command === 'browser_login') {
+            window.started = args.request;
+            return new Promise((resolve) => {
+              window.finishLogin = resolve;
+            });
+          }
+          if (command === 'cancel_browser_login') {
+            window.cancelled = args.request;
+            return;
+          }
           if (command === 'resume_action') {
             window.sent.push(args);
             return { snapshot: window.checkpoint(44, true, 5000, 'unconfirmed') };
@@ -106,9 +120,18 @@ try {
       },
     };
     window.sent = [];
+    window.patches = [];
     window.checkpoint = (revision, matches, age = 5000, status = 'opened') => ({
       ...base,
       revision,
+      settings:
+        status === 'executing'
+          ? {
+              ...base.settings,
+              unattended: { accounts: ['a0', 'a1'], project: 'fixture' },
+              autoSwitchOnLowQuota: true,
+            }
+          : base.settings,
       activeAccountId: 'a0',
       accounts: [{ id: 'a0', authMode: 'oauth', label: 'Fixture', status: 'ok', spaceId: 's' }],
       runtime: { authMatchesActive: matches, tokenUsable: true },
@@ -279,6 +302,26 @@ try {
   assert.deepEqual(await page.evaluate(() => window.sent), [{ id: 'checkpoint-43', action: 'continue' }]);
   assert.equal(await proceed.count(), 0);
   console.log('Mismatched login and expired checkpoints blocked, no implicit send or retry');
+  await page.evaluate(() => window.showCheckpoint(45, true, 5000, 'executing'));
+  await page.getByRole('button', { name: '停止值守', exact: true }).click();
+  await page.getByText('任务46', { exact: true }).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.patches), [
+    { unattended: null, autoSwitchOnLowQuota: false },
+  ]);
+  assert.equal(await page.evaluate(() => window.sent.length), 1);
+  await page.getByRole('button', { name: '添加账户', exact: true }).first().click();
+  await page.getByRole('button', { name: '打开浏览器登录' }).click();
+  await page.getByText('正在等待浏览器授权').waitFor();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(() => !!window.started && window.started === window.cancelled);
+  await page.evaluate(() =>
+    window.finishLogin({ accountId: 'a0', action: 'updated', snapshot: window.checkpoint(47, true) }),
+  );
+  await page.waitForTimeout(200);
+  assert.equal(await page.getByText('任务46', { exact: true }).count(), 1);
+  console.log(
+    'Emergency stop disables handoff and switching, closing the login cancels its request and ignores late results',
+  );
   assert.deepEqual(errors, []);
   console.log('150 accounts, zero quota, long names, search and late snapshot passed');
 } finally {

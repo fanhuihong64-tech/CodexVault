@@ -155,3 +155,34 @@ pub fn totp_code(
         util::now_ms(),
     )
 }
+
+#[tauri::command]
+pub fn preview_totp(input: String) -> Result<TotpCodeResult, String> {
+    totp::generate_totp(&input, None, None, None, util::now_ms())
+}
+
+#[tauri::command]
+pub fn set_totp(
+    state: tauri::State<'_, AppState>,
+    account_id: String,
+    input: Option<String>,
+) -> Result<crate::model::VaultSnapshot, String> {
+    let _operation = state.maintenance.operation()?;
+    let parsed = input.as_deref().map(totp::parse_totp_input).transpose()?;
+    let mut store = state.store.lock().unwrap();
+    let mut account = store.get_account(&account_id).ok_or("账户不存在。")?;
+    let mut secret = store.decrypt_secret(&account)?;
+    let mut login = secret.login.take().unwrap_or_default();
+    login.totp_secret = parsed.as_ref().map(|v| v.secret.clone());
+    login.totp_digits = parsed.as_ref().map(|v| v.digits);
+    login.totp_algorithm = parsed.as_ref().map(|v| v.algorithm.clone());
+    login.totp_period = parsed.as_ref().map(|v| v.period as u32);
+    account.totp_enabled = parsed.is_some().then_some(true);
+    account.login_enabled = (!login.password.is_empty()).then_some(true);
+    if parsed.is_some() || account.login_enabled.is_some() {
+        secret.login = Some(login);
+    }
+    account.secret_cipher = Some(store.encrypt_secret(&secret)?);
+    store.save_account(account)?;
+    Ok(snapshot_from_store(&store))
+}

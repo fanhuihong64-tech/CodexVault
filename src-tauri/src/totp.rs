@@ -24,7 +24,10 @@ pub fn base32_decode(secret: &str) -> Result<Vec<u8>, String> {
     let mut value: u32 = 0;
     let mut bytes = Vec::new();
     for ch in clean.bytes() {
-        let index = BASE32_ALPHABET.iter().position(|&c| c == ch).ok_or_else(|| "2FA 密钥包含无效字符。".to_string())? as u32;
+        let index = BASE32_ALPHABET
+            .iter()
+            .position(|&c| c == ch)
+            .ok_or_else(|| "2FA 密钥包含无效字符。".to_string())? as u32;
         value = (value << 5) | index;
         bits += 5;
         if bits >= 8 {
@@ -45,7 +48,10 @@ fn normalize_base32(raw: &str) -> Result<String, String> {
     if cleaned.is_empty() {
         return Err("2FA 密钥为空。".into());
     }
-    if !cleaned.bytes().all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b)) {
+    if !cleaned
+        .bytes()
+        .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b))
+    {
         return Err("2FA 密钥格式无效，应为 Base32 字符（A–Z、2–7）。".into());
     }
     let rem = cleaned.len() % 8;
@@ -90,6 +96,42 @@ pub fn parse_totp_input(raw: &str) -> Result<ParsedTotpInput, String> {
     let text = raw.trim();
     if text.is_empty() {
         return Err("2FA 密钥为空。".into());
+    }
+    if text.len() > 4096 {
+        return Err("2FA 内容过长。".into());
+    }
+    if text.starts_with("https://") {
+        let url = Url::parse(text).map_err(|_| "2FA 链接格式无效。")?;
+        if url.host_str() != Some("2fa.fun")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.port().is_some()
+        {
+            return Err("请使用 Base32 密钥或 otpauth 链接。".into());
+        }
+        let mut parts = url
+            .query_pairs()
+            .filter(|(k, _)| k == "secret" || k == "key")
+            .map(|(_, v)| v.into_owned())
+            .collect::<Vec<_>>();
+        if let Some(value) = url
+            .path()
+            .strip_prefix("/otp/")
+            .or_else(|| url.path().strip_prefix("/2fa/"))
+        {
+            parts.push(value.to_owned());
+        }
+        if parts.len() != 1 {
+            return Err("链接中未找到唯一的本地密钥，请直接粘贴 Base32。".into());
+        }
+        return Ok(ParsedTotpInput {
+            secret: normalize_base32(&parts[0])?,
+            digits: 6,
+            period: 30,
+            algorithm: "sha1".into(),
+            issuer: None,
+            label: None,
+        });
     }
     if text.to_lowercase().starts_with("otpauth://") {
         let url = Url::parse(text).map_err(|_| "otpauth 链接无效。".to_string())?;
@@ -188,7 +230,11 @@ fn hotp(key: &[u8], counter: u64, digits: u32, algorithm: &str) -> String {
         | ((digest[offset + 2] as u32) << 8)
         | (digest[offset + 3] as u32);
     let modulo = 10u64.pow(digits);
-    format!("{:0width$}", (binary as u64) % modulo, width = digits as usize)
+    format!(
+        "{:0width$}",
+        (binary as u64) % modulo,
+        width = digits as usize
+    )
 }
 
 pub fn generate_totp(
@@ -220,6 +266,18 @@ pub fn generate_totp(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_link_locally_with_strict_origin() {
+        assert_eq!(
+            super::parse_totp_input("https://2fa.fun/?secret=JBSWY3DPEHPK3PXP")
+                .unwrap()
+                .secret,
+            "JBSWY3DPEHPK3PXP"
+        );
+        assert!(
+            super::parse_totp_input("https://2fa.fun.invalid/?secret=JBSWY3DPEHPK3PXP").is_err()
+        );
+    }
     use super::*;
 
     #[test]

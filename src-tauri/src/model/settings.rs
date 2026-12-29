@@ -9,6 +9,8 @@ pub struct Settings {
     #[serde(default = "default_refresh")]
     pub refresh_interval_min: u32,
     #[serde(default)]
+    pub start_five_hour: bool,
+    #[serde(default)]
     pub launch_at_login: bool,
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
@@ -67,6 +69,7 @@ impl Default for Settings {
         Self {
             unattended: None,
             refresh_interval_min: 5,
+            start_five_hour: false,
             launch_at_login: false,
             close_to_tray: true,
             low_quota_notify: true,

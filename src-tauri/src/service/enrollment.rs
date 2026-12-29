@@ -1,3 +1,4 @@
+mod parse;
 use super::{snapshot_from_store, AppState};
 use crate::{
     credential,
@@ -16,7 +17,8 @@ pub(crate) fn upsert_from_parsed(
     note: Option<&str>,
     existing_id: Option<&str>,
 ) -> Result<AddResult, String> {
-    let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
+    parse::verify(&parsed)?;
+    let mut meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
     let now = util::now_iso();
     let existing = existing_id
         .and_then(|id| store.get_account(id))
@@ -34,6 +36,11 @@ pub(crate) fn upsert_from_parsed(
         }
         if let Ok(previous) = store.decrypt_secret(old) {
             payload.login = previous.login;
+            if payload.access_token == previous.access_token {
+                payload.refresh_token = payload.refresh_token.or(previous.refresh_token);
+                payload.id_token = payload.id_token.or(previous.id_token);
+                meta = credential::describe_payload(&payload, &parsed.auth_mode);
+            }
         }
     }
     let cipher = store.encrypt_secret(&payload)?;
@@ -124,7 +131,7 @@ pub async fn add_credential(
     let mut store = state.store.lock().unwrap();
     match input {
         AddCredentialInput::AuthJson { raw, label, note } => {
-            let parsed = credential::parse_auth_json(&raw)?;
+            let parsed = parse::import_json(&raw)?;
             upsert_from_parsed(
                 &mut store,
                 parsed,
@@ -144,7 +151,7 @@ pub async fn add_credential(
             account_id,
         } => {
             let parsed = credential::parse_manual_fields(
-                &access_token,
+                parse::bearer(&access_token)?,
                 refresh_token.as_deref(),
                 id_token.as_deref(),
                 account_id.as_deref(),

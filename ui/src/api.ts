@@ -95,6 +95,13 @@ export const tauri = {
   live: () => invoke<import('./types').LiveReport>('codex_live'),
   inventory: () => invoke<import('./types').Inventory>('codex_inventory'),
   getSnapshot: () => invoke<VaultSnapshot>('get_snapshot'),
+  browserLogin: (request: string) => invoke<AddResult>('browser_login', { request }),
+  cancelBrowserLogin: (request: string) => invoke<void>('cancel_browser_login', { request }),
+  exportAccount: (accountId: string, passphrase: string) =>
+    invoke<boolean>('export_account', { accountId, passphrase }),
+  setTotp: (accountId: string, input: string | null) =>
+    invoke<VaultSnapshot>('set_totp', { accountId, input }),
+  previewTotp: (input: string) => invoke<TotpCodeResult>('preview_totp', { input }),
   scanLocal: () => invoke<ScanResult>('scan_local'),
   importLocal: (candidateId: string) => invoke<AddResult>('import_local', { candidateId }),
   addCredential: (input: unknown) => invoke<AddResult>('add_credential', { input }),

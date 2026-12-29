@@ -232,6 +232,44 @@ try {
   console.log(
     'Original thread, retained input, one new turn, sandboxed write and read, matching completion passed.',
   );
+  const empty = join(home, 'empty');
+  await mkdir(empty);
+  const turn = spawn(
+    join(installation, 'app', 'resources', 'codex.exe'),
+    [
+      'exec',
+      '--ignore-user-config',
+      '--ephemeral',
+      '--skip-git-repo-check',
+      '--sandbox',
+      'read-only',
+      '--web-search',
+      'disabled',
+      '-c',
+      conf[0],
+      '-c',
+      conf[1],
+      ...conf.slice(3, 7).flatMap((setting) => ['-c', 'model_providers.fixture.' + setting]),
+      '-c',
+      'analytics.enabled=false',
+      'only reply OK, no tools',
+    ],
+    { cwd: empty, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000 },
+  );
+  let output = '',
+    diagnostic = '';
+  turn.stdout.on('data', (b) => {
+    output += b;
+  });
+  turn.stderr.on('data', (b) => {
+    diagnostic += b;
+  });
+  const [code] = await once(turn, 'close');
+  assert.equal(code, 0, diagnostic.slice(-600));
+  assert.equal(requests.length, 4);
+  assert.ok(requests[3].includes('only reply OK') && !requests[3].includes(origin));
+  assert.equal(output.trim(), 'OK');
+  console.log('Ephemeral read-only window start, one loopback request, no project context passed.');
 } finally {
   clearTimeout(timer);
   child.stdin.end();

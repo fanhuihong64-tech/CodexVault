@@ -14,6 +14,7 @@ impl VaultStore {
                     .ok_or("自动刷新间隔无效。")?
                     as u32;
             }
+            "startFiveHour" => settings.start_five_hour = boolean("自动启动窗口设置无效。")?,
             "launchAtLogin" => settings.launch_at_login = boolean("开机启动设置无效。")?,
             "closeToTray" => settings.close_to_tray = boolean("托盘设置无效。")?,
             "lowQuotaNotify" => settings.low_quota_notify = boolean("额度提醒设置无效。")?,

@@ -85,9 +85,41 @@ try {
   await page.locator('html[data-theme=light]').waitFor();
   await click('当前账户详情');
   await shot('drawer');
+  await click('导出凭证');
+  await shot('export');
+  await page.getByLabel('导出密码', { exact: true }).fill('fixture-pass');
+  await page.getByLabel('确认导出密码').fill('fixture-pass2');
+  assert.ok(await button('选择保存位置').isDisabled());
+  await page.getByLabel('确认导出密码').fill('fixture-pass');
+  await click('选择保存位置');
+  await page.getByText('加密凭证已保存').waitFor();
+  await click('配置 2FA');
+  await page.getByLabel('2FA 密钥', { exact: true }).fill('JBSWY3DPEHPK3PXP');
+  await click('保存密钥');
+  await click('管理 2FA');
+  await click('移除密钥');
+  await click('确认移除');
+  await button('配置 2FA').waitFor();
   await esc();
   await click('添加账户');
   await shot('add');
+  await page.locator('.local-code summary').click();
+  await page.getByLabel('临时 2FA 密钥').fill('JBSWY3DPEHPK3PXP');
+  await click('生成');
+  await page.locator('.local-code [role=status]').waitFor();
+  await click('打开浏览器登录');
+  await page.getByRole('dialog', { name: '添加 Codex 账户' }).waitFor({ state: 'detached' });
+  await click('添加账户');
+  await click('本机扫描');
+  await page.locator('.candidate-card').first().waitFor();
+  await click('导入 JSON');
+  await page.getByLabel('选择凭证文件').setInputFiles({
+    name: 'sample.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from('{"accessToken":"sample"}'),
+  });
+  await page.waitForFunction(() => document.querySelector('.secret-text')?.value.includes('sample'));
+  await shot('import');
   await click('手动令牌');
   await shot('manual');
   await esc();
@@ -173,8 +205,18 @@ try {
   await click('浅色');
   await page.locator('html[data-theme=light]').waitFor();
   await click('额度');
-  await shot('limits');
+  const windowStart = page.getByRole('switch', { name: '自动启动 5 小时窗口' });
+  await windowStart.click();
+  await shot('window');
+  await click('取消');
+  assert.equal(await windowStart.isChecked(), false);
+  await windowStart.click();
+  await click('允许并开启');
+  await page.locator('.window-start[data-on=true]').waitFor();
+  await windowStart.click();
+  await page.locator('.window-start[data-on=false]').waitFor();
   await page.getByText('已完成一轮只读分析', { exact: true }).waitFor({ state: 'hidden', timeout: 7000 });
+  await shot('limits');
   const unattended = page.getByRole('switch', { name: '无人值守续接' });
   await unattended.click();
   assert.equal(await button('授权并开启').isDisabled(), true);

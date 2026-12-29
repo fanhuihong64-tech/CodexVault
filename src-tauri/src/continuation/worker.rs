@@ -11,6 +11,7 @@ use tokio::{
 
 const CONTINUE:&str="继续本会话中因额度耗尽而中断的原任务。先核对上轮工具结果、工作树和测试状态，保留用户的已有改动，只完成尚未完成的步骤。可以在授权项目内编辑代码和运行本地构建、测试命令。不要重复已有副作用的操作，不得发布、推送、部署、发送消息、访问凭据或执行破坏性操作。若无法确认某命令是否已完成，或原始要求不清楚，停止并说明需要人工确认的事项。";
 struct Channel {
+    early: Vec<Value>,
     input: ChildStdin,
     output: Lines<BufReader<Take<ChildStdout>>>,
 }
@@ -36,6 +37,15 @@ impl Channel {
             .await?;
         loop {
             let mut msg = self.receive().await?;
+            if method == "turn/start" && msg["method"] == "turn/completed" {
+                // Stdio notifications can be delivered before the RPC response.
+                // Match both IDs after the response, never resubmit a lost turn.
+                if self.early.len() == 8 {
+                    return None;
+                }
+                self.early.push(msg);
+                continue;
+            }
             if msg["id"] == id {
                 return msg
                     .get_mut("result")
@@ -142,6 +152,7 @@ pub(super) async fn run(app: &tauri::AppHandle, state: &AppState, p: &ResumePoin
     let core = capabilities::installed_core()?;
     let mut child = app_server::launch(&core).ok()?;
     let mut ch = Channel {
+        early: Vec::new(),
         input: child.stdin.take()?,
         output: BufReader::new(child.stdout.take()?.take(64 * 1024 * 1024)).lines(),
     };
@@ -165,6 +176,9 @@ pub(super) async fn run(app: &tauri::AppHandle, state: &AppState, p: &ResumePoin
     let mut poll = tokio::time::interval(Duration::from_secs(1));
     let until = tokio::time::Instant::now() + Duration::from_secs(6 * 3600);
     let result = loop {
+        if let Some(done) = ch.early.drain(..).find_map(|msg| outcome(&msg, id, turn)) {
+            break done;
+        }
         tokio::select! {
             msg=ch.receive()=>{
                 if let Some(done)=outcome(&msg?,id,turn){break done;}
@@ -185,6 +199,21 @@ pub(super) async fn run(app: &tauri::AppHandle, state: &AppState, p: &ResumePoin
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn early_completion_is_scoped_and_ambiguous_failure_stays_uncertain() {
+        let event = |t: &str, status: &str| json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":t,"status":status}}});
+        let events = [event("earlier", "completed"), event("live", "failed")];
+        assert_eq!(
+            events.iter().find_map(|v| outcome(v, "a", "live")),
+            Some(None)
+        );
+        assert_eq!(
+            events.iter().find_map(|v| outcome(v, "a", "earlier")),
+            Some(Some(true))
+        );
+        assert_eq!(events.iter().find_map(|v| outcome(v, "b", "earlier")), None);
+    }
+
     #[test]
     fn restricted_request_and_matching_completion_only() {
         let r = request("thread", "point", "repo");

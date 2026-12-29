@@ -133,7 +133,7 @@ let mockSnapshot: VaultSnapshot = {
   meta: {
     dataDir: 'C:\\Users\\Demo\\AppData\\Roaming\\CodexVault',
     platform: 'win32',
-    appVersion: '2.6.0',
+    appVersion: '2.7.0',
     encryptionAvailable: true,
     codexHome: 'C:\\Users\\Demo\\.codex',
     history: {
@@ -628,6 +628,20 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         ],
         scannedAt: now(),
       } as ScanResult as T;
+    case 'export_account':
+      return true as T;
+    case 'cancel_browser_login':
+      return undefined as T;
+    case 'set_totp': {
+      mockSnapshot = {
+        ...mockSnapshot,
+        accounts: mockSnapshot.accounts.map((a) =>
+          a.id === args.accountId ? { ...a, totpEnabled: !!args.input } : a,
+        ),
+      };
+      return mockSnapshot as T;
+    }
+    case 'browser_login':
     case 'import_local':
       return { accountId: 'a1', snapshot: mockSnapshot, action: 'updated' } as AddResult as T;
     case 'sync_login':
@@ -927,6 +941,7 @@ export async function mockInvoke<T>(command: string, args: Record<string, unknow
         settings: { ...mockSnapshot.settings, ...(args.patch as Partial<Settings>) },
       };
       return mockSnapshot as T;
+    case 'preview_totp':
     case 'totp_code':
       return {
         code: String(Date.now()).slice(-6),

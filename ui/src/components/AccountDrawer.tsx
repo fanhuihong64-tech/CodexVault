@@ -1,3 +1,4 @@
+import { CredentialTools } from './CredentialTools';
 import { ResetTimer } from '../components/ResetTimer';
 import { useEffect, useState } from 'react';
 import {
@@ -16,7 +17,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { AccountView, TotpCodeResult } from '../types';
+import type { VaultSnapshot, AccountView, TotpCodeResult } from '../types';
 import {
   accountName,
   accountStatusLabel,
@@ -47,6 +48,7 @@ interface Props {
   onEdit: (patch: { label?: string; note?: string }) => Promise<void>;
   onRemove: () => void;
 
+  onSnapshot: (snapshot: VaultSnapshot) => void;
   onSyncLogin: () => void;
 }
 
@@ -61,6 +63,7 @@ export function AccountDrawer({
   onSwitch,
   onEdit,
   onRemove,
+  onSnapshot,
   onSyncLogin,
 }: Props) {
   const [totp, showCode] = useState<TotpCodeResult | null>(null);
@@ -157,6 +160,14 @@ export function AccountDrawer({
         </div>
 
         <div className="account-drawer__scroll">
+          <CredentialTools
+            account={account}
+            onSnapshot={(s) => {
+              showCode(null);
+              showError('');
+              onSnapshot(s);
+            }}
+          />
           {error && <p className="danger">{error}</p>}
           {account.statusMessage ? (
             <div className={cn('drawer-notice', account.status === 'reauth' && 'is-danger')}>

@@ -212,20 +212,39 @@ fn sanitize_payload(mut payload: BackupPayload) -> Result<BackupPayload, String>
 }
 
 fn export_payload(store: &VaultStore) -> Result<BackupPayload, String> {
-    let mut accounts = Vec::with_capacity(store.accounts.len());
-    for account in &store.accounts {
-        let secret = store
+    scoped_payload(store, None)
+}
+
+fn scoped_payload(store: &VaultStore, only: Option<&str>) -> Result<BackupPayload, String> {
+    let mut accounts = Vec::new();
+    for account in store.accounts.iter().filter(|a| only.is_none_or(|id| id == a.id)) {
+        let mut secret = store
             .decrypt_secret(account)
             .map_err(|_| format!("无法解密账户「{}」的凭证，无法导出。", service::display_name(account)))?;
         let mut account = account.clone();
         account.secret_cipher = None;
+        if only.is_some() {
+            if secret.access_token.is_none() && secret.api_key.is_none() {
+                return Err("该账户没有可导出的 Codex 凭证。".into());
+            }
+            secret.login = None;
+            account = StoredAccount {
+                id: util::new_uuid(), auth_mode: account.auth_mode, source: "file".into(),
+                token_hint: account.token_hint, token_expires_at: account.token_expires_at,
+                account_id: account.account_id, user_id: account.user_id,
+                email: account.email, name: account.name, ..Default::default()
+            };
+        }
         accounts.push(BackupAccount { account, secret });
+    }
+    if only.is_some() && accounts.len() != 1 {
+        return Err("找不到唯一的目标账户。".into());
     }
     Ok(BackupPayload {
         version: BACKUP_VERSION,
         exported_at: util::now_iso(),
         app_version: Some(service::APP_VERSION.into()),
-        settings: Some(serde_json::to_value(&store.settings).map_err(|err| err.to_string())?),
+        settings: if only.is_some() { None } else { Some(serde_json::to_value(&store.settings).map_err(|err| err.to_string())?) },
         accounts,
     })
 }
@@ -289,26 +308,14 @@ fn resolve_passphrase(state: &AppState, passphrase: Option<&str>) -> Result<Stri
 fn find_existing(store: &VaultStore, entry: &BackupAccount) -> Option<StoredAccount> {
     let account = &entry.account;
     if account.auth_mode == "oauth" {
-        if let Some(account_id) = account.account_id.as_deref().filter(|value| !value.is_empty()) {
-            if let Some(found) = store
-                .accounts
-                .iter()
-                .find(|a| a.auth_mode == "oauth" && a.account_id.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(account_id)))
-            {
-                return Some(found.clone());
-            }
-        }
-        if let Some(email) = account.email.as_deref().filter(|value| !value.is_empty()) {
-            if let Some(found) = store
-                .accounts
-                .iter()
-                .find(|a| a.auth_mode == "oauth" && a.email.as_deref().is_some_and(|v| v.eq_ignore_ascii_case(email)))
-            {
-                return Some(found.clone());
-            }
-        }
+        let mut identity = crate::credential::describe_payload(&entry.secret, "oauth");
+        identity.email = identity.email.or_else(|| account.email.clone());
+        identity.user_id = identity.user_id.or_else(|| account.user_id.clone());
+        identity.account_id = identity.account_id.or_else(|| account.account_id.clone());
+        return store.accounts.iter().find(|a| crate::login::matches_identity(a, &identity)).cloned();
     }
-    store.accounts.iter().find(|a| a.id == account.id).cloned()
+    store.accounts.iter().find(|a| a.auth_mode == "api_key" && entry.secret.api_key.is_some()
+        && store.decrypt_secret(a).is_ok_and(|s| s.api_key == entry.secret.api_key)).cloned()
 }
 
 fn build_restored(
@@ -345,7 +352,7 @@ fn build_restored(
             account.created_at = old.created_at.clone();
         }
     } else {
-        if account.id.trim().is_empty() {
+        if account.id.trim().is_empty() || store.get_account(&account.id).is_some() {
             account.id = util::new_uuid();
         }
         // Let the store allocate a fresh, collision-free isolation space.
@@ -357,7 +364,7 @@ fn build_restored(
     account.updated_at = now;
     account.has_refresh_token = secret.refresh_token.as_deref().is_some_and(|value| !value.trim().is_empty())
         || account.has_refresh_token;
-    account.login_enabled = secret.login.is_some().then_some(true);
+    account.login_enabled = secret.login.as_ref().is_some_and(|l| !l.password.is_empty()).then_some(true);
     account.totp_enabled = secret
         .login
         .as_ref()
@@ -412,7 +419,7 @@ fn restore_payload(app: &AppHandle, payload: BackupPayload) -> Result<BackupImpo
     }
     // A restored backup must never grant permission to execute commands.
     if let Some(mut settings) = payload.settings {
-        if let Some(obj)=settings.as_object_mut(){obj.insert("unattended".into(),serde_json::Value::Null);}
+        if let Some(obj)=settings.as_object_mut(){obj.insert("unattended".into(),serde_json::Value::Null);obj.insert("startFiveHour".into(), false.into());}
         let _ = store.update_settings(&settings);
     }
     let snapshot = service::snapshot_from_store(&store);
@@ -481,8 +488,9 @@ fn import_inner(app: &AppHandle, passphrase: Option<String>, text: String) -> Re
     let state = app.state::<AppState>();
     let passphrase = resolve_passphrase(&state, passphrase.as_deref())?;
     let payload = decrypt_backup(&text, &passphrase)?;
+    let remember = payload.settings.is_some();
     let result = restore_payload(app, payload)?;
-    let _ = save_passphrase(&state.data_dir, &passphrase);
+    if remember { let _ = save_passphrase(&state.data_dir, &passphrase); }
     Ok(result)
 }
 
@@ -514,6 +522,28 @@ pub async fn backup_export(app: tauri::AppHandle, passphrase: Option<String>) ->
     tauri::async_runtime::spawn_blocking(move || export_inner(&handle, passphrase))
         .await
         .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_account(app: AppHandle, account_id: String, passphrase: String) -> Result<bool, String> {
+    let passphrase = passphrase.trim().to_owned();
+    assert_passphrase(&passphrase)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog().file().add_filter("加密凭证", &["cvault"])
+        .set_file_name(format!("codexvault-account-{}.cvault", chrono::Local::now().format("%Y%m%d-%H%M%S")))
+        .save_file(move |path| { let _ = tx.send(path); });
+    let Some(file) = rx.await.map_err(|_| "保存窗口已关闭。")? else { return Ok(false) };
+    let path = file.into_path().map_err(|_| "请选择本机文件。")?;
+    if !path.extension().is_some_and(|s| s.eq_ignore_ascii_case("cvault")) {
+        return Err("请保留 .cvault 文件扩展名。".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let payload = scoped_payload(&state.store.lock().unwrap(), Some(&account_id))?;
+        let encrypted = encrypt_backup(&payload, &passphrase)?;
+        util::atomic_write(&path, encrypted.as_bytes()).map_err(|_| "无法写入凭证文件。".to_string())?;
+        Ok(true)
+    }).await.map_err(|_| "导出失败。")?
 }
 
 #[tauri::command]
@@ -669,6 +699,28 @@ mod tests {
     }
 
     #[test]
+    fn single_export_is_private_and_portable() {
+        let dir = temp_dir();
+        crate::dpapi::ensure_local_state_key(&dir).unwrap();
+        let mut store = VaultStore::new(&dir);
+        store.accounts.push(StoredAccount { id: "other".into(), ..Default::default() });
+        let secret = SecretPayload { access_token: Some("one-access".into()),
+            login: Some(LoginSecret { password: "exclude".into(), ..Default::default() }), ..Default::default() };
+        store.accounts.push(StoredAccount { id: "only".into(), note: "private".into(),
+            secret_cipher: Some(store.encrypt_secret(&secret).unwrap()), ..Default::default() });
+        assert!(scoped_payload(&store,Some("absent")).is_err());
+        let one = scoped_payload(&store, Some("only")).unwrap();
+        let text = encrypt_backup(&one, "a long phrase").unwrap();
+        let restored = decrypt_backup(&text, "a long phrase").unwrap();
+        assert_eq!(restored.accounts.len(), 1);
+        assert!(restored.settings.is_none());
+        let entry = &restored.accounts[0];
+        assert_eq!(entry.secret.access_token, secret.access_token);
+        assert!(entry.secret.login.is_none() && entry.account.note.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn restore_merges_into_existing_account_and_creates_new_space() {
         let dir = temp_dir();
         crate::dpapi::ensure_local_state_key(&dir).unwrap();
@@ -697,6 +749,13 @@ mod tests {
             ..Default::default()
         };
         store.accounts.push(existing);
+
+        let mut another = sample_payload().accounts.remove(0);
+        another.account.email = Some("another@example.test".into());
+        assert!(find_existing(&store, &another).is_none());
+        another.account.email = Some("demo@example.test".into());
+        another.secret.account_id = Some("other-workspace".into());
+        assert!(find_existing(&store, &another).is_none());
 
         let mut payload = sample_payload();
         payload.accounts[0].account.id = "backup-id".into();

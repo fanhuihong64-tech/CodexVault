@@ -1,15 +1,17 @@
 import { useState } from 'react';
-import { ArrowUpRight, Copy, X, Play, Workflow, LoaderCircle, Check } from 'lucide-react';
+import { CircleStop, ArrowUpRight, Copy, X, Play, Workflow, LoaderCircle, Check } from 'lucide-react';
 import { Modal, IconButton } from './UI';
 import type { ResumePoint, ResumeAction } from '../types';
 import { useWallTime } from './ResetTimer';
 
 export function Continuation({
   point,
+  stop,
   busy,
   resume,
   matches,
 }: {
+  stop?: () => void;
   point: ResumePoint;
   busy: boolean;
   matches: boolean;
@@ -60,7 +62,18 @@ export function Continuation({
           只读续接
         </button>
       )}
-      {point.task.threadId && matches && (
+      {inFlight && (
+        <button
+          className="btn btn--sm"
+          disabled={!stop || busy}
+          onClick={stop}
+          title="停止自动切换并请求中断本轮。已执行的操作会保留。"
+        >
+          <CircleStop size={15} />
+          {stop ? '停止值守' : '正在停止'}
+        </button>
+      )}
+      {!inFlight && point.task.threadId && matches && (
         <button className="btn btn--sm" disabled={busy || inFlight} onClick={() => resume(point, 'open')}>
           <ArrowUpRight size={14} />
           打开会话

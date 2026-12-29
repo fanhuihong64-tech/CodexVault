@@ -94,6 +94,7 @@ export function App() {
                 }}
                 resume={v.resumeAction}
                 resuming={v.resuming}
+                stop={() => v.updateSettings({ unattended: null, autoSwitchOnLowQuota: false })}
               />
             )}
             {page === 'accounts' && <AccountsPage {...accounts} />}
@@ -154,6 +155,7 @@ export function App() {
             onSwitch={() => ask(a.id)}
             onEdit={(patch) => v.updateAccount(a.id, patch)}
             onRemove={() => v.removeAccount(a.id)}
+            onSnapshot={v.setSnapshot}
             onSyncLogin={() => v.syncLocalLogin(a.id)}
           />
         </div>

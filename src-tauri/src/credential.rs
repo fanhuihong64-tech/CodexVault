@@ -234,8 +234,11 @@ pub fn display_name_of(label: Option<&str>, name: Option<&str>, email: Option<&s
 
 pub fn normalize_login_secret(raw: &Value) -> Option<LoginSecret> {
     let obj = raw.as_object()?;
-    let email = pick_string(obj.get("email"))?;
-    let password = pick_string(obj.get("password"))?;
+    let email = pick_string(obj.get("email")).unwrap_or_default();
+    let password = pick_string(obj.get("password")).unwrap_or_default();
+    if (email.is_empty() || password.is_empty()) && pick_string(obj.get("totpSecret")).is_none() {
+        return None;
+    }
     let mut login = LoginSecret {
         email,
         password,

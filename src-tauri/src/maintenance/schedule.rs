@@ -51,6 +51,18 @@ pub(super) fn effective_interval(settings: &Settings, live: bool) -> u32 {
 }
 
 impl AccountPlan {
+    pub(super) fn interval(&self, settings: &Settings, active: bool, running: bool) -> u32 {
+        let secs = effective_interval(settings, self.live(settings, active, running));
+        if settings.start_five_hour && active && self.status != "reauth" {
+            if secs == 0 {
+                300
+            } else {
+                secs.min(300)
+            }
+        } else {
+            secs
+        }
+    }
     pub(super) fn live(&self, settings: &Settings, active: bool, running: bool) -> bool {
         active && running && settings.live_refresh_secs > 0 && self.status != "reauth"
     }
@@ -63,6 +75,11 @@ pub(super) fn due_accounts(
     accounts: &[AccountPlan],
     now: i64,
 ) -> Vec<String> {
+    let watched = active_id.filter(|_| settings.start_five_hour);
+    if mon.window_account.as_deref() != watched {
+        mon.window_status = None;
+        mon.window_account = watched.map(str::to_owned);
+    }
     let mut due = Vec::new();
     let mut keep = HashSet::new();
     for account in accounts {
@@ -72,8 +89,7 @@ pub(super) fn due_accounts(
         keep.insert(account.id.clone());
         let is_active = active_id == Some(account.id.as_str());
 
-        let live = account.live(settings, is_active, mon.codex_running);
-        let interval = effective_interval(settings, live);
+        let interval = account.interval(settings, is_active, mon.codex_running);
         if interval == 0 {
             mon.next_due.remove(&account.id);
             continue;
@@ -99,6 +115,13 @@ pub(super) fn due_accounts(
             {
                 next = next.min((reset + 1000).max(last + i64::from(REFRESH_FLOOR_SECS) * 1000));
             }
+        }
+        if settings.start_five_hour
+            && is_active
+            && mon.window_status.is_none()
+            && account.status != "reauth"
+        {
+            next = next.min(last + i64::from(REFRESH_FLOOR_SECS) * 1000);
         }
         mon.next_due.insert(account.id.clone(), next);
         // Codex is actively producing turns: read the quota again without
@@ -131,6 +154,24 @@ mod tests {
             status: "ok".into(),
             resets: [None, None],
         }
+    }
+
+    #[test]
+    fn opt_in_keeps_only_the_active_account_on_the_reset_clock() {
+        let settings = Settings {
+            start_five_hour: true,
+            refresh_interval_min: 0,
+            live_refresh_secs: 0,
+            ..Default::default()
+        };
+        let mut mon = MonitorState::default();
+        let mut other = oauth();
+        other.id = "b".into();
+        mon.last_attempt.insert("a".into(), 380_000);
+        assert_eq!(
+            due_accounts(&mut mon, &settings, Some("a"), &[other, oauth()], 400_000),
+            ["a"]
+        );
     }
 
     #[test]

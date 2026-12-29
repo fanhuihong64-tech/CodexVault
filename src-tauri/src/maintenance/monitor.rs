@@ -1,7 +1,4 @@
-use super::{
-    schedule::{effective_interval, plan_from_store},
-    EVENT_MONITOR,
-};
+use super::{schedule::plan_from_store, EVENT_MONITOR};
 use crate::model::MonitorAccountStatus;
 use crate::model::MonitorStatus;
 use crate::model::QuotaHistory;
@@ -46,7 +43,7 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
         }
         let is_active = active_id.as_deref() == Some(plan.id.as_str());
         let live = plan.live(&settings, is_active, mon.codex_running);
-        let interval = effective_interval(&settings, live);
+        let interval = plan.interval(&settings, is_active, mon.codex_running);
         let (name, primary_remaining, secondary_remaining) = infos
             .get(&plan.id)
             .cloned()
@@ -74,7 +71,12 @@ fn build_monitor_status(state: &AppState) -> MonitorStatus {
         });
     }
     MonitorStatus {
-        enabled: live_secs > 0 || interval_secs > 0,
+        window_status: mon
+            .window_status
+            .as_ref()
+            .filter(|(id, _)| settings.start_five_hour && active_id.as_ref() == Some(id))
+            .map(|(_, s)| s.clone()),
+        enabled: live_secs > 0 || interval_secs > 0 || settings.start_five_hour,
         running: !mon.in_flight.is_empty(),
         codex_running: mon.codex_running,
         active_account_id: active_id,
