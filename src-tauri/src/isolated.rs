@@ -102,6 +102,7 @@ pub async fn browser_login(
     state: tauri::State<'_, AppState>,
     request: String,
     expected_email: Option<String>,
+    target_id: Option<String>,
 ) -> Result<AddResult, String> {
     let (tx, rx) = oneshot::channel();
     let _session = {
@@ -136,7 +137,12 @@ pub async fn browser_login(
         return Err("已取消授权。".into());
     }
     let mut store = state.store.lock().unwrap();
-    service::upsert_from_parsed(&mut store, parsed, "login", None, None, None, None)
+    if let Some(id) = &target_id {
+        if store.get_account(id).is_none() {
+            return Err("目标账户已移除，未写入登录信息。".into());
+        }
+    }
+    service::upsert_from_parsed(&mut store, parsed, "login", None, None, None, target_id.as_deref())
 }
 
 #[cfg(test)]

@@ -85,6 +85,21 @@ pub async fn sync_login(state: tauri::State<'_, AppState>, account_id: String) -
     Ok(Some(result))
 }
 
+fn rotation_target<'a>(
+    accounts: &'a [StoredAccount],
+    active: Option<&str>,
+    meta: &CredentialMetadata,
+) -> Option<&'a StoredAccount> {
+    let mut matches = accounts.iter().filter(|a| matches_identity(a, meta));
+    let account = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    // Repair an inactive account only when it needs a fresh login.
+    (active == Some(account.id.as_str()) || crate::store::account_needs_relogin(account))
+        .then_some(account)
+}
+
 /// Codex refreshes its own `auth.json` on a cadence that differs from the
 /// vault's refresh schedule. Pull a rotation that Codex performed back into the
 /// vault so a later account switch never replays a stale or already-rotated
@@ -95,11 +110,9 @@ pub(crate) fn pull_local_rotation(state: &AppState) -> bool {
     let Ok(parsed) = credential::parse_auth_json(&raw) else { return false };
     let meta = credential::describe_payload(&parsed.payload, &parsed.auth_mode);
     let mut store = state.store.lock().unwrap();
-    let Some(active_id) = store.active_account_id.clone() else { return false };
-    let Some(account) = store.get_account(&active_id) else { return false };
-    if !matches_identity(&account, &meta) {
+    let Some(account) = rotation_target(&store.accounts, store.active_account_id.as_deref(), &meta).cloned() else {
         return false;
-    }
+    };
     let Some(local_access) = parsed.payload.access_token.as_deref().filter(|s| !s.trim().is_empty()) else {
         return false;
     };
@@ -143,13 +156,34 @@ pub(crate) fn pull_local_rotation(state: &AppState) -> bool {
         status_message: Some(None),
         ..Default::default()
     };
-    store.update_account(&active_id, patch).is_ok()
+    store.update_account(&account.id, patch).is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_rotation_repairs_only_a_unique_inactive_reauth_target() {
+        let mut accounts = vec![StoredAccount {
+            id: "target".into(),
+            email: Some("test@example.test".into()),
+            status: "ok".into(),
+            ..Default::default()
+        }];
+        let meta = CredentialMetadata {
+            auth_mode: "oauth".into(),
+            email: accounts[0].email.clone(),
+            ..Default::default()
+        };
+        assert!(rotation_target(&accounts, Some("target"), &meta).is_some());
+        assert!(rotation_target(&accounts, Some("other"), &meta).is_none());
+        accounts[0].status = "reauth".into();
+        assert!(rotation_target(&accounts, Some("other"), &meta).is_some());
+        accounts.push(accounts[0].clone());
+        assert!(rotation_target(&accounts, None, &meta).is_none());
+    }
 
     #[test]
     fn identity_requires_same_workspace_and_member() {

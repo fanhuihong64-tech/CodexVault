@@ -1,6 +1,6 @@
 import { CredentialTools } from './CredentialTools';
 import { ResetTimer } from '../components/ResetTimer';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BadgeCheck,
   Clock3,
@@ -67,6 +67,14 @@ export function AccountDrawer({
   onSyncLogin,
 }: Props) {
   const [totp, showCode] = useState<TotpCodeResult | null>(null);
+  const request = useRef<string | null>(null);
+  const [authorization, setAuthorization] = useState(false);
+  function cancelAuthorization() {
+    const id = request.current;
+    request.current = null;
+    if (id) void tauri.cancelBrowserLogin(id).catch(() => undefined);
+  }
+  useEffect(() => cancelAuthorization, []);
   const [error, showError] = useState('');
   const onTotp = async () => {
     if (account)
@@ -385,14 +393,43 @@ export function AccountDrawer({
         </div>
 
         <div className="account-drawer__foot">
-          {!active ? (
+          {account.needsRelogin && !isApi ? (
+            <button
+              className="btn btn--primary"
+              disabled={switching}
+              onClick={async () => {
+                if (request.current) {
+                  cancelAuthorization();
+                  setAuthorization(false);
+                  return;
+                }
+                const id = crypto.randomUUID();
+                request.current = id;
+                setAuthorization(true);
+                showError('');
+                try {
+                  const result = await tauri.browserLogin(id, account.email || undefined, account.id);
+                  if (request.current === id) onSnapshot(result.snapshot);
+                } catch (err) {
+                  if (request.current === id) showError(String(err));
+                } finally {
+                  if (request.current === id) {
+                    request.current = null;
+                    setAuthorization(false);
+                  }
+                }
+              }}
+            >
+              {authorization ? '取消浏览器授权' : '重新登录'}
+            </button>
+          ) : !active ? (
             <button
               type="button"
               className="btn btn--primary"
               onClick={onSwitch}
-              disabled={switching || account.needsRelogin || isApi}
+              disabled={switching || isApi}
             >
-              {switching ? '切换中…' : account.needsRelogin ? '需要重新登录' : '设为此账户'}
+              {switching ? '切换中…' : '设为此账户'}
             </button>
           ) : (
             <span className="drawer-current">

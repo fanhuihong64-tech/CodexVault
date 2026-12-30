@@ -1,12 +1,17 @@
 <img src="resources/logo.svg" alt="" width="64">
 
-# CodexVault 2.9.0
+# CodexVault 2.9.1
 
 Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看当前账户、各时间窗口的剩余额度、下次重置时间和最近的 Token 用量。
 
 ![浅色总览，演示数据](docs/screenshots/overview.png)
 
 [极光主题与任务断点](docs/screenshots/aurora.png) · [深色总览](docs/screenshots/dark.png) · [账户详情](docs/screenshots/drawer.png) · [用量分析](docs/screenshots/analytics.png) · [单账户用量](docs/screenshots/account-usage.png) · [深色指标卡](docs/screenshots/metrics-dark.png) · [网络监测](docs/screenshots/network.png) · [Codex 实时查询](docs/screenshots/live.png)
+
+## 2.9.1 · 启动与登录恢复
+
+- Windows 启动请求发出后最多等待 20 秒，超时停止重试，避免慢启动时打开多个窗口。
+- 本机登录凭证更新时，后台可恢复唯一匹配的待重登账户。授权失效后可从账户详情重新发起浏览器授权，仍需本人确认。
 
 ## 2.9.0 · 切换后续接与窗口校时
 
@@ -69,7 +74,7 @@ Windows x64 上的 Codex 账户与额度管理工具。打开总览即可查看�
 ## 安装与升级
 
 1. 升级前建议导出加密备份。无需先卸载。请等待重要的账户切换或无人值守任务结束。
-2. 运行 `CodexVault-Tauri-Setup-2.9.0-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。新版文件就绪后会请求同一安装路径的 CodexVault 退出，确认退出再替换程序。旧版通过 Windows 重启管理器发起正常关闭。2.8 起支持等待程序空闲后退出，不会强制结束 Codex。若旧版拒绝退出，或运行的是另一份便携版，请从托盘退出该程序后重试。也可直接运行 `CodexVault-Tauri-Portable-2.9.0-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
+2. 运行 `CodexVault-Tauri-Setup-2.9.1-x64.exe`。安装程序会识别当前用户的原安装目录，支持全量覆盖和同版本修复，拒绝降级。新版文件就绪后会请求同一安装路径的 CodexVault 退出，确认退出再替换程序。旧版通过 Windows 重启管理器发起正常关闭。2.8 起支持等待程序空闲后退出，不会强制结束 Codex。若旧版拒绝退出，或运行的是另一份便携版，请从托盘退出该程序后重试。也可直接运行 `CodexVault-Tauri-Portable-2.9.1-x64.exe`。两者使用同一份本机数据，需要 Microsoft Edge WebView2 运行时。
 3. 第一次使用时，在「添加账户」选择「登录添加」或「本机扫描」并核对要导入的账户。换机时在「设置 → 备份与恢复」导入 `.cvault` 文件。便携版只免去安装步骤，凭证仍留在 Windows 用户目录。
 4. 先在「账户库」检查登录状态和额度，再确认切换。切换可能关闭并重新启动 Codex，请提前保存正在进行的工作。
 

@@ -763,10 +763,27 @@ fn resolve_windows_codex_app_id() -> Option<String> {
     }
 }
 
+fn pending_launch() -> ProcessLaunchResult {
+    ProcessLaunchResult {
+        error: Some(
+            "已发送 Codex 启动请求，20 秒内未检测到主进程，为避免重复打开已停止重试。".into(),
+        ),
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
 fn launch_windows(
     preferred: Option<&str>,
     child_env: Option<&BTreeMap<String, String>>,
 ) -> ProcessLaunchResult {
+    if detect_codex_processes().main_running {
+        return ProcessLaunchResult {
+            launched: true,
+            method: Some("existing".into()),
+            ..Default::default()
+        };
+    }
     let discovered = windows_launch_candidates(preferred);
     let mut last_error: Option<String> = None;
     let mut candidates: Vec<String> = if child_env.is_some() {
@@ -800,7 +817,9 @@ fn launch_windows(
             let raw = format!("/d /c start \"\" \"{}\"", shortcut);
             match spawn_detached("cmd.exe", &[], None, Some(&raw)) {
                 Ok(()) => {
-                    if wait_for_running(6500) {
+                    if !wait_for_running(20000) {
+                        return pending_launch();
+                    } else {
                         return ProcessLaunchResult {
                             launched: true,
                             path: Some(shortcut.clone()),
@@ -826,7 +845,9 @@ fn launch_windows(
             let target = format!("shell:AppsFolder\\{}", app_id);
             match spawn_detached("explorer.exe", std::slice::from_ref(&target), None, None) {
                 Ok(()) => {
-                    if wait_for_running(7000) {
+                    if !wait_for_running(20000) {
+                        return pending_launch();
+                    } else {
                         return ProcessLaunchResult {
                             launched: true,
                             path: Some(target),
@@ -850,7 +871,9 @@ fn launch_windows(
                     continue;
                 }
             }
-            if wait_for_running(6500) {
+            if !wait_for_running(20000) {
+                return pending_launch();
+            } else {
                 let packaged = is_packaged_app_exe(candidate);
                 return ProcessLaunchResult {
                     launched: true,
@@ -866,12 +889,9 @@ fn launch_windows(
                     ..Default::default()
                 };
             }
-            last_error = Some("Codex 启动超时".into());
-            break;
         }
     }
-    let timeout_only = last_error.as_deref() == Some("Codex 启动超时");
-    if last_error.is_none() || timeout_only {
+    if last_error.is_none() {
         if let Some(shortcut) = candidates
             .iter()
             .find(|c| c.to_lowercase().ends_with(".lnk") && path_exists(c))
@@ -879,7 +899,9 @@ fn launch_windows(
             let raw = format!("/d /c start \"\" \"{}\"", shortcut);
             match spawn_detached("cmd.exe", &[], child_env, Some(&raw)) {
                 Ok(()) => {
-                    if wait_for_running(6500) {
+                    if !wait_for_running(20000) {
+                        return pending_launch();
+                    } else {
                         return ProcessLaunchResult {
                             launched: true,
                             path: Some(shortcut.clone()),
@@ -905,7 +927,9 @@ fn launch_windows(
         let target = format!("shell:AppsFolder\\{}", app_id);
         match spawn_detached("explorer.exe", std::slice::from_ref(&target), None, None) {
             Ok(()) => {
-                if wait_for_running(7000) {
+                if !wait_for_running(20000) {
+                    return pending_launch();
+                } else {
                     return ProcessLaunchResult {
                         launched: true,
                         path: Some(target),

@@ -95,8 +95,8 @@ export const tauri = {
   live: () => invoke<import('./types').LiveReport>('codex_live'),
   inventory: () => invoke<import('./types').Inventory>('codex_inventory'),
   getSnapshot: () => invoke<VaultSnapshot>('get_snapshot'),
-  browserLogin: (request: string, expectedEmail?: string) =>
-    invoke<AddResult>('browser_login', { request, expectedEmail }),
+  browserLogin: (request: string, expectedEmail?: string, targetId?: string) =>
+    invoke<AddResult>('browser_login', { request, expectedEmail, targetId }),
   cancelBrowserLogin: (request: string) => invoke<void>('cancel_browser_login', { request }),
   exportAccount: (accountId: string, passphrase: string) =>
     invoke<boolean>('export_account', { accountId, passphrase }),
